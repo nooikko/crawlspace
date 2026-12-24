@@ -1,0 +1,46 @@
+[package]
+name = "crawlspace"
+version = "0.1.0"
+description = "Disk usage explorer for macOS that surfaces hidden and application data"
+authors = ["Quinn"]
+edition = "2024"
+rust-version = "1.90"
+default-run = "crawlspace"
+
+[lib]
+name = "crawlspace_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "crawlspace"
+path = "src/main.rs"
+
+[[bin]]
+name = "crawlspace-bench"
+path = "src/bin/bench.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.7.2", features = [] }
+
+[dependencies]
+tauri = { version = "2.12.3", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+rayon = "1.11"
+libc = "0.2"
+parking_lot = "0.12"
+dashmap = "6"
+trash = "5"
+rustc-hash = "2"
+plist = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2

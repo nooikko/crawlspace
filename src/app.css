@@ -1,0 +1,169 @@
+:root {
+  color-scheme: dark;
+  --ground: #121722;
+  --panel: #171d29;
+  --raised: #1f2633;
+  --sunk: #0e121b;
+  --rule: #2a3242;
+  --rule-soft: #222937;
+  --text: #e8e3d8;
+  --text-2: #a7adb9;
+  --text-3: #737b8a;
+  --citrine: #e9d38a;
+  --citrine-ink: #2a2310;
+  --citrine-text: #e9d38a;
+  --select: rgba(233, 211, 138, 0.14);
+  --select-line: rgba(233, 211, 138, 0.55);
+  --danger: #e07a6e;
+  --hatch: rgba(232, 227, 216, 0.22);
+
+  --font: "Schibsted Grotesk", -apple-system, BlinkMacSystemFont, sans-serif;
+  /* Type scale: 11 / 12.5 / 14 / 18 / 28 / 44 */
+  --t-xs: 11px;
+  --t-sm: 12.5px;
+  --t-md: 14px;
+  --t-lg: 18px;
+  --t-xl: 28px;
+  --t-xxl: 44px;
+  --row: 26px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --ground: #e4e7ec;
+    --panel: #f5f6f8;
+    --raised: #e9ecf0;
+    --sunk: #dde1e7;
+    --rule: #ccd2da;
+    --rule-soft: #dde1e7;
+    --text: #1a2030;
+    --text-2: #4f5767;
+    --text-3: #7a8292;
+    --citrine: #e5c867;
+    --citrine-ink: #2a2310;
+    --citrine-text: #7d6214;
+    --select: rgba(196, 160, 50, 0.16);
+    --select-line: rgba(150, 118, 20, 0.6);
+    --danger: #b4483c;
+    --hatch: rgba(26, 32, 48, 0.2);
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ground: #e4e7ec;
+  --panel: #f5f6f8;
+  --raised: #e9ecf0;
+  --sunk: #dde1e7;
+  --rule: #ccd2da;
+  --rule-soft: #dde1e7;
+  --text: #1a2030;
+  --text-2: #4f5767;
+  --text-3: #7a8292;
+  --citrine: #e5c867;
+  --citrine-ink: #2a2310;
+  --citrine-text: #7d6214;
+  --select: rgba(196, 160, 50, 0.16);
+  --select-line: rgba(150, 118, 20, 0.6);
+  --danger: #b4483c;
+  --hatch: rgba(26, 32, 48, 0.2);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--ground);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--t-md);
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+#app {
+  height: 100%;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--select-line);
+  outline-offset: 1px;
+}
+
+/* The hatch is the app's signature: hidden data drawn as buried strata. */
+.hatch {
+  background-image: repeating-linear-gradient(
+    135deg,
+    var(--hatch) 0 2px,
+    transparent 2px 6px
+  );
+}
+
+.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: var(--t-sm);
+  font-weight: 500;
+  border: 1px solid var(--rule);
+  background: var(--raised);
+  white-space: nowrap;
+}
+.btn:hover {
+  border-color: var(--text-3);
+}
+.btn.primary {
+  background: var(--citrine);
+  color: var(--citrine-ink);
+  border-color: transparent;
+  font-weight: 600;
+}
+.btn.primary:hover {
+  filter: brightness(1.06);
+}
+.btn.danger {
+  color: var(--danger);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--rule);
+  border-radius: 10px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
