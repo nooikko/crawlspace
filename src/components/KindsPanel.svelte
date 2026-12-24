@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app } from "../lib/state.svelte";
+  import { app, attempt } from "../lib/state.svelte";
   import { api, type Breakdown } from "../lib/api";
   import { bytes, count, percent } from "../lib/format";
   import { KINDS } from "../lib/kinds";
@@ -11,7 +11,11 @@
     const id = app.focus?.id;
     app.version;
     if (id === undefined) return;
-    api.breakdown(id).then((b) => (data = b));
+    let stale = false;
+    attempt(() => api.breakdown(id)).then((b) => {
+      if (!stale && b) data = b;
+    });
+    return () => (stale = true);
   });
 
   function toggleKind(k: number) {

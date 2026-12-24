@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app } from "../lib/state.svelte";
+  import { app, attempt } from "../lib/state.svelte";
   import { api, type HiddenReport } from "../lib/api";
   import { bytes, count, percent, shortPath } from "../lib/format";
   import ItemList from "./ItemList.svelte";
@@ -12,7 +12,11 @@
     const id = root?.id;
     app.version;
     if (id === undefined) return;
-    api.hiddenItems(id, 300).then((r) => (report = r));
+    let stale = false;
+    attempt(() => api.hiddenItems(id, 300)).then((r) => {
+      if (!stale && r) report = r;
+    });
+    return () => (stale = true);
   });
 </script>
 
@@ -22,11 +26,12 @@
       {count(report.count)} hidden items in {shortPath(root.name, app.home)} take up {percent(report.total, root.size)} of
       it. Dotfiles, the Library folder and anything flagged invisible all count. Items inside a hidden folder are
       counted with the folder.
+      {#if report.count > report.items.length}Showing the {report.items.length} largest.{/if}
     {/if}
   </ViewHeader>
   <div class="scroll">
     {#if report}
-      <ItemList items={report.items} scale={report.items[0]?.size ?? 1} />
+      <ItemList items={report.items} empty="Nothing in this folder is hidden from Finder." />
     {/if}
   </div>
 </div>

@@ -1,25 +1,58 @@
 <script lang="ts">
   import { app } from "../lib/state.svelte";
-  import { api } from "../lib/api";
-  import { bytes, count, duration, shortPath, truncMiddle } from "../lib/format";
+  import { api, type Reclaim } from "../lib/api";
+  import { openFullDiskAccess, reclaimable } from "../lib/actions";
+  import { bytes, count, duration, freed, shortPath, truncMiddle } from "../lib/format";
 
   let selPath = $state("");
   $effect(() => {
     const s = app.selected;
-    if (s) api.nodePath(s.id).then((p) => (selPath = p));
+    if (!s) return;
+    let stale = false;
+    api.nodePath(s.id).then(
+      (p) => {
+        if (!stale) selPath = p;
+      },
+      () => {},
+    );
+    return () => (stale = true);
   });
+
+  let space = $state<Reclaim | null>(null);
+  $effect(() => {
+    const id = app.selected?.id;
+    void app.version;
+    space = null;
+    if (!id) return;
+    let stale = false;
+    // Not for every row passed on the way with the arrow keys.
+    const timer = setTimeout(async () => {
+      const r = await reclaimable(id);
+      if (!stale) space = r;
+    }, 250);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  });
+  const frees = $derived(space && !app.hovered && freed(space) !== bytes(app.selected?.size ?? 0) ? freed(space) : null);
   const s = $derived(app.summary);
   const left = $derived(app.hovered ? `${shortPath(app.hovered.path, app.home)}` : shortPath(selPath, app.home));
-  const leftSize = $derived(app.hovered?.node ? app.hovered.node.size : app.selected?.size ?? 0);
+  const leftSize = $derived(app.hovered?.size ?? app.selected?.size ?? 0);
 </script>
 
 <footer class="status">
   <span class="path" title={left}>{truncMiddle(left, 120)}</span>
   <span class="ssize num">{bytes(leftSize)}</span>
+  {#if frees}
+    <span title="This differs from the size because copies and hard links share space">
+      Deleting frees {frees}
+    </span>
+  {/if}
   <span class="gap"></span>
   {#if s}
     {#if s.denied > 0}
-      <button class="warn" onclick={() => api.openFullDiskAccess()} title={s.deniedPaths.slice(0, 12).join("\n")}>
+      <button class="warn" onclick={openFullDiskAccess} title={s.deniedPaths.slice(0, 12).join("\n")}>
         {count(s.denied)} folders couldn't be read
       </button>
     {/if}

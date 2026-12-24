@@ -42,7 +42,7 @@ fn main() {
     let t = Instant::now();
     let ins = insights::insights(&tree);
     println!("insights {} ms", t.elapsed().as_millis());
-    for i in ins.iter().take(12) {
+    for i in ins.items.iter().take(12) {
         println!("  {:>10.2} GB  {} ({})", i.size as f64 / 1e9, i.title, i.count);
     }
     let t = Instant::now();

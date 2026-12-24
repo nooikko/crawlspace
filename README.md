@@ -22,7 +22,7 @@ app containers, caches, dotfiles and developer leftovers.
   `Containers`, `Group Containers`, `Caches`, `Logs`, `Preferences`, `WebKit`
   and so on, matched to the app via bundle IDs in `/Applications`.
 - **Largest files**: the biggest files under the current view (respects the
-  extension highlight).
+  kind or extension highlight).
 - **Found in this scan** (sidebar): known space hogs (Xcode DerivedData,
   simulators, DeviceSupport, Docker, npm/pnpm/Yarn/Cargo/Gradle caches,
   Hugging Face, Ollama, iPhone backups, Trash, …) plus every
@@ -73,15 +73,22 @@ Prior art that informed this: [Layland](https://github.com/daformat/layland)
 
 ### Sizes and correctness
 
-- Sizes are **allocated bytes on disk** (what you'd get back by deleting), not
-  logical length. Sparse files like `Docker.raw` therefore show their real
-  footprint.
-- Hard links are counted once (by device + inode).
+- Sizes are **allocated bytes on disk**, not logical length. Sparse files like
+  `Docker.raw` therefore show their real footprint.
+- Hard links are counted once (by device + inode), always at the same name: the
+  first one alphabetically, with a folder's own files before its subfolders.
 - Scanning `/` crosses into the other APFS volumes of the boot container
   (Data, Preboot, VM, …) but skips `/System/Volumes/Data` itself, since
   firmlinks already expose it, and skips external drives and network mounts.
-- APFS clones and snapshots share blocks. They aren't de-duplicated, so a
-  cloned file counts in full at each location.
+- APFS clones share blocks. They aren't de-duplicated, so a cloned file counts
+  in full at each location.
+- **What deleting frees** can therefore differ from the size. The status bar
+  (for the selected item, if it differs) and the Trash dialog work it out for
+  that one item, leaving out blocks and hard links that something else still
+  uses. It's a range when a copy was partly rewritten, since macOS doesn't say
+  how much is still shared, and "up to" the full size if the Trash dialog
+  would have to wait longer than 6 seconds. Space held by snapshots isn't taken
+  into account.
 
 ## Full Disk Access
 
@@ -90,6 +97,17 @@ folders show up as "No access". Grant it in System Settings › Privacy &
 Security › Full Disk Access. The app links straight to that pane. Grants are
 tied to the code signature, so ad-hoc-signed dev builds may lose the grant
 after a rebuild. Sign with a stable identity if that gets annoying.
+
+## Moving things to the Trash
+
+Items go through Finder, so "Put Back" works. The first time, macOS asks whether
+Crawlspace may control Finder. If you say no, the app uses the system's own
+Trash call instead, which needs no permission but may leave "Put Back" out. The
+space only comes back once you empty the Trash, so the free space shown doesn't
+change until then.
+
+Rescanning the same folder keeps your place: view, zoom level, selection and
+highlight.
 
 ## Development
 
@@ -116,5 +134,6 @@ src-tauri/src/tree.rs      preorder arena, queries, breakdowns, tests
 src-tauri/src/treemap.rs   squarified layout, cushion rasterizer
 src-tauri/src/insights.rs  known locations, folder patterns, per-app footprint
 src-tauri/src/lib.rs       Tauri commands and scan lifecycle
+src-tauri/Info.plist       usage text for the Finder permission prompt
 src/                       Svelte UI
 ```

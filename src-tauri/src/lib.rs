@@ -1,11 +1,12 @@
 pub mod insights;
 pub mod kinds;
+pub mod reclaim;
 pub mod scanner;
 pub mod tree;
 pub mod treemap;
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
@@ -20,6 +21,10 @@ pub struct AppState {
     tree: RwLock<Option<Arc<Tree>>>,
     scan: Mutex<Option<Arc<ScanCtx>>>,
     pool: Mutex<Option<Arc<rayon::ThreadPool>>>,
+    /// Separate, so that a long estimate never holds up drawing the treemap.
+    reclaim_pool: Mutex<Option<Arc<rayon::ThreadPool>>>,
+    /// Stops the estimate that's running, if any.
+    reclaim: Mutex<Arc<AtomicBool>>,
 }
 
 impl AppState {
@@ -118,9 +123,12 @@ fn start_scan(app: AppHandle, state: State<'_, AppState>, path: String) -> Resul
     if !std::path::Path::new(&path).is_dir() {
         return Err(format!("{path} is not a folder"));
     }
+    // The walker never follows symlinks, so resolve one given as the root.
+    let path = std::fs::canonicalize(&path).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or(path);
     if let Some(prev) = state.scan.lock().take() {
         prev.cancel.store(true, Ordering::Relaxed);
     }
+    state.reclaim.lock().store(true, Ordering::Relaxed);
     let ctx = Arc::new(ScanCtx::new(&path));
     *state.scan.lock() = Some(ctx.clone());
     let pool = state.pool();
@@ -131,7 +139,7 @@ fn start_scan(app: AppHandle, state: State<'_, AppState>, path: String) -> Resul
         let app = app.clone();
         std::thread::spawn(move || {
             let mut tick = 0u32;
-            while !ctx.done.load(Ordering::Relaxed) {
+            while !ctx.done.load(Ordering::Relaxed) && !ctx.cancel.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(120));
                 let p = progress_of(&ctx);
                 tick += 1;
@@ -181,20 +189,17 @@ fn node_info(state: State<'_, AppState>, id: u32) -> Result<NodeInfo, String> {
     Ok(t.info(id))
 }
 
-#[tauri::command]
-fn children(state: State<'_, AppState>, id: u32, limit: Option<usize>) -> Result<(Vec<NodeInfo>, usize), String> {
+#[tauri::command(async)]
+fn children(
+    state: State<'_, AppState>,
+    id: u32,
+    limit: usize,
+    include: Option<u32>,
+) -> Result<(Vec<NodeInfo>, usize), String> {
     let t = state.tree()?;
     check(&t, id)?;
-    let limit = limit.unwrap_or(5000);
-    let mut v: Vec<NodeInfo> = Vec::new();
-    let mut total = 0usize;
-    for c in t.children(id) {
-        if v.len() < limit {
-            v.push(t.info(c));
-        }
-        total += 1;
-    }
-    Ok((v, total))
+    let (ids, total) = t.children_page(id, limit, include);
+    Ok((ids.into_iter().map(|c| t.info(c)).collect(), total))
 }
 
 #[tauri::command]
@@ -218,33 +223,39 @@ fn node_path(state: State<'_, AppState>, id: u32) -> Result<String, String> {
     Ok(t.path(id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn paths(state: State<'_, AppState>, ids: Vec<u32>) -> Result<Vec<String>, String> {
     let t = state.tree()?;
     ids.into_iter().map(|id| check(&t, id).map(|_| t.path(id))).collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn find_path(state: State<'_, AppState>, path: String) -> Result<Option<u32>, String> {
     Ok(state.tree()?.find(&path))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn breakdown(state: State<'_, AppState>, id: u32) -> Result<tree::Breakdown, String> {
     let t = state.tree()?;
     check(&t, id)?;
     Ok(t.breakdown(id))
 }
 
-#[tauri::command]
-fn largest_files(state: State<'_, AppState>, id: u32, limit: usize, ext: Option<String>) -> Result<Vec<NodeInfo>, String> {
+#[tauri::command(async)]
+fn largest_files(
+    state: State<'_, AppState>,
+    id: u32,
+    limit: usize,
+    ext: Option<String>,
+    kind: Option<u8>,
+) -> Result<Vec<NodeInfo>, String> {
     let t = state.tree()?;
     check(&t, id)?;
     let ext_id = match ext {
         Some(e) => Some(t.ext_id(&e).ok_or("Unknown extension")?),
         None => None,
     };
-    Ok(t.largest_files(id, limit.min(5000), ext_id).into_iter().map(|i| t.info(i)).collect())
+    Ok(t.largest_files(id, limit.min(5000), ext_id, kind).into_iter().map(|i| t.info(i)).collect())
 }
 
 #[derive(Serialize)]
@@ -255,7 +266,7 @@ struct HiddenReport {
     count: u64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn hidden_items(state: State<'_, AppState>, id: u32, limit: usize) -> Result<HiddenReport, String> {
     let t = state.tree()?;
     check(&t, id)?;
@@ -263,13 +274,13 @@ fn hidden_items(state: State<'_, AppState>, id: u32, limit: usize) -> Result<Hid
     Ok(HiddenReport { items: ids.into_iter().map(|i| t.info(i)).collect(), total, count })
 }
 
-#[tauri::command]
-fn get_insights(state: State<'_, AppState>) -> Result<Vec<insights::Insight>, String> {
+#[tauri::command(async)]
+fn get_insights(state: State<'_, AppState>) -> Result<insights::InsightReport, String> {
     let t = state.tree()?;
     Ok(insights::insights(&t))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn app_footprints(state: State<'_, AppState>) -> Result<Option<Vec<insights::AppFootprint>>, String> {
     let t = state.tree()?;
     Ok(insights::app_footprints(&t))
@@ -300,38 +311,106 @@ async fn treemap(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reveal(state: State<'_, AppState>, id: u32) -> Result<(), String> {
     let t = state.tree()?;
     check(&t, id)?;
-    std::process::Command::new("open").arg("-R").arg(t.path(id)).spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    let path = t.path(id);
+    let out = std::process::Command::new("open").arg("-R").arg(&path).output().map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(()) } else { Err(format!("Couldn't show {path} in Finder. It may have been moved or deleted.")) }
+}
+
+#[tauri::command(async)]
+fn copy_path(state: State<'_, AppState>, id: u32) -> Result<(), String> {
+    let t = state.tree()?;
+    check(&t, id)?;
+    copy_text(&t.path(id), &[]).map_err(|e| format!("Couldn't copy the path: {e}"))
+}
+
+fn copy_text(text: &str, args: &[&str]) -> std::io::Result<()> {
+    use std::io::Write;
+    // Apps launched from Finder have no locale, and pbcopy then mangles non-ASCII.
+    let mut child = std::process::Command::new("pbcopy")
+        .args(args)
+        .env("LC_CTYPE", "UTF-8")
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    let written = child.stdin.take().map_or(Ok(()), |mut i| i.write_all(text.as_bytes()));
+    let status = child.wait()?;
+    written?;
+    if status.success() { Ok(()) } else { Err(std::io::Error::other(format!("pbcopy {status}"))) }
+}
+
+/// `path` is what the user confirmed. If the tree changed in the meantime, `id`
+/// may be something else by now, so nothing is touched unless they still match.
+/// Returns how many folders were removed from the tree.
+/// What deleting an item would free, or null if that takes too long to find out
+/// or another estimate has replaced this one.
+#[tauri::command(async)]
+fn reclaimable(state: State<'_, AppState>, id: u32) -> Result<Option<reclaim::Reclaim>, String> {
+    let (path, is_dir) = {
+        let t = state.tree()?;
+        check(&t, id)?;
+        (t.path(id), t.nodes[id as usize].flags & scanner::F_DIR != 0)
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    std::mem::replace(&mut *state.reclaim.lock(), cancel.clone()).store(true, Ordering::Relaxed);
+    let pool = state.reclaim_pool.lock().get_or_insert_with(|| Arc::new(reclaim::build_pool())).clone();
+    Ok(reclaim::reclaim(&pool, &path, is_dir, Duration::from_secs(60), &cancel))
 }
 
 #[tauri::command]
-fn trash_node(state: State<'_, AppState>, id: u32) -> Result<(), String> {
-    let path = {
+async fn trash_node(state: State<'_, AppState>, id: u32, path: String) -> Result<u64, String> {
+    {
         let t = state.tree()?;
         check(&t, id)?;
         if id == 0 {
             return Err("Can't move the scanned folder itself to the Trash".into());
         }
-        t.path(id)
-    };
-    trash::delete(&path).map_err(|e| format!("Couldn't move {path} to the Trash: {e}"))?;
-    let mut guard = state.tree.write();
-    if let Some(arc) = guard.as_mut() {
-        // Clone-on-write only if a reader still holds the old snapshot.
-        Arc::make_mut(arc).mark_deleted(id);
+        if t.path(id) != path {
+            return Err("The scan changed in the meantime, so nothing was moved. Try again.".into());
+        }
     }
-    Ok(())
+    let target = path.clone();
+    tauri::async_runtime::spawn_blocking(move || move_to_trash(&target)).await.map_err(|e| e.to_string())??;
+    let mut guard = state.tree.write();
+    // A rescan may have replaced the tree while Finder was busy.
+    let Some(arc) = guard.as_mut() else { return Ok(0) };
+    let Some(id) = arc.find(&path) else { return Ok(0) };
+    // Clone-on-write only if a reader still holds the old snapshot.
+    Ok(Arc::make_mut(arc).mark_deleted(id))
 }
 
-#[tauri::command]
-fn open_full_disk_access() {
-    let _ = std::process::Command::new("open")
+/// Ask Finder, so that "Put Back" works. If the user doesn't let the app control
+/// Finder, use the system call, which needs no permission.
+fn move_to_trash(path: &str) -> Result<(), String> {
+    use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    let mut ctx = trash::TrashContext::default();
+    ctx.set_delete_method(DeleteMethod::Finder);
+    let mut res = ctx.delete(path);
+    if res.as_ref().is_err_and(|e| e.to_string().contains(NOT_AUTHORIZED)) {
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+        res = ctx.delete(path);
+    }
+    res.map_err(|e| format!("Couldn't move {path} to the Trash: {}", trash_reason(&e.to_string())))
+}
+
+/// errAEEventNotPermitted, as osascript prints it.
+const NOT_AUTHORIZED: &str = "(-1743)";
+
+/// The readable part of an osascript failure.
+fn trash_reason(e: &str) -> &str {
+    let msg = e.rsplit_once("execution error: ").map_or(e, |(_, m)| m);
+    msg.split("\\n").next().unwrap_or(msg).trim_end_matches(['"', '}', ' ', '\n'])
+}
+
+#[tauri::command(async)]
+fn open_full_disk_access() -> Result<(), String> {
+    std::process::Command::new("open")
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
-        .spawn();
+        .status()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -343,7 +422,7 @@ struct Place {
     free: u64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn places() -> Vec<Place> {
     let home = insights::home();
     let mut v = Vec::new();
@@ -388,11 +467,15 @@ fn dev_autostart() -> (Option<String>, Option<String>, Option<String>) {
     (std::env::var("CRAWLSPACE_AUTOSCAN").ok(), std::env::var("CRAWLSPACE_VIEW").ok(), std::env::var("CRAWLSPACE_THEME").ok())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn has_full_disk_access() -> bool {
-    // TCC-protected folder; listing fails without Full Disk Access.
-    let p = format!("{}/Library/Safari", insights::home());
-    std::fs::read_dir(p).is_ok()
+    // TCC-protected folders; listing fails without Full Disk Access. One that
+    // doesn't exist says nothing either way.
+    ["Library/Safari", "Library/Application Support/com.apple.TCC"]
+        .iter()
+        .map(|p| std::fs::read_dir(format!("{}/{p}", insights::home())))
+        .find(|r| !r.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+        .is_none_or(|r| r.is_ok())
 }
 
 fn check(t: &Tree, id: u32) -> Result<(), String> {
@@ -420,6 +503,8 @@ pub fn run() {
             app_footprints,
             treemap,
             reveal,
+            copy_path,
+            reclaimable,
             trash_node,
             open_full_disk_access,
             places,
@@ -428,4 +513,28 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Crawlspace");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trash_errors_are_readable() {
+        let e = trash::Error::Os {
+            code: 1,
+            description: "The AppleScript exited with error. stderr: 29:80: execution error: Finder got an error: No such item. (-1728)\n".into(),
+        };
+        assert_eq!(trash_reason(&e.to_string()), "Finder got an error: No such item. (-1728)");
+        assert_eq!(trash_reason("plain"), "plain");
+    }
+
+    #[test]
+    fn copies_non_ascii_text() {
+        // A side pasteboard, so running the tests leaves the user's clipboard alone.
+        let text = "/tmp/Größe 女王/é.txt";
+        copy_text(text, &["-pboard", "font"]).unwrap();
+        let out = std::process::Command::new("pbpaste").args(["-pboard", "font"]).env("LC_CTYPE", "UTF-8").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), text);
+    }
 }

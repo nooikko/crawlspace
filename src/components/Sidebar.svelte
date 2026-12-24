@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app, revealInTree } from "../lib/state.svelte";
   import { startScan, focusNode } from "../lib/actions";
-  import { api, type Insight } from "../lib/api";
+  import type { Insight } from "../lib/api";
   import { bytes, shortPath } from "../lib/format";
 
   const GROUP_ORDER = ["Developer", "App data", "Caches", "Backups", "System"];
@@ -16,7 +16,7 @@
     return GROUP_ORDER.filter((g) => m.has(g)).map((g) => ({
       name: g,
       items: m.get(g)!,
-      total: m.get(g)!.reduce((a, b) => a + b.size, 0),
+      total: app.insightTotals[g] ?? 0,
     }));
   });
   const max = $derived(Math.max(1, ...app.insights.map((i) => i.size)));
@@ -25,7 +25,6 @@
     if (i.count === 1 && i.nodes.length === 1) {
       await focusNode(i.nodes[0]);
       revealInTree(i.nodes[0]);
-      app.selected = await api.nodeInfo(i.nodes[0]);
     } else {
       app.insightKey = i.key;
       app.view = "insight";

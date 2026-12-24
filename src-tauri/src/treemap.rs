@@ -75,13 +75,13 @@ fn node(ctx: &mut Ctx, id: u32, r: R, surface: [f32; 4], h: f32) {
         return;
     }
 
-    // Collect live, non-empty children (already sorted largest-first).
+    // Collect live, non-empty children, largest first.
     let start = ctx.kids.len();
     let mut total = 0f64;
     for c in ctx.tree.children(id) {
         let sz = ctx.tree.nodes[c as usize].size;
         if sz == 0 {
-            break;
+            continue;
         }
         ctx.kids.push((c, sz as f64));
         total += sz as f64;
@@ -91,6 +91,11 @@ fn node(ctx: &mut Ctx, id: u32, r: R, surface: [f32; 4], h: f32) {
         ctx.kids.truncate(start);
         emit(ctx, id, r, s, false);
         return;
+    }
+    // The stored order only goes stale after something was trashed.
+    let kids = &mut ctx.kids[start..end];
+    if !kids.is_sorted_by(|a, b| a.1 >= b.1) {
+        kids.sort_by(|a, b| b.1.total_cmp(&a.1));
     }
     let scale = (r.w as f64 * r.h as f64) / total;
     for k in &mut ctx.kids[start..end] {

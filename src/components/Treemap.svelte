@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { app, revealInTree } from "../lib/state.svelte";
+  import { app, attempt, revealInTree } from "../lib/state.svelte";
   import { api, type NodeInfo } from "../lib/api";
   import { bytes, percent, shortPath } from "../lib/format";
   import { focusNode } from "../lib/actions";
@@ -23,14 +23,20 @@
   let token = 0;
 
   let hoverIdx = -1;
-  let tip = $state<{ x: number; y: number; node: NodeInfo; path: string } | null>(null);
+  /** Set in a leaf's meta when it stands for all the items too small to draw. */
+  const REST = 1 << 24;
+  let tip = $state<{ x: number; y: number; name: string; size: number; hidden: boolean; path: string } | null>(null);
   let crumbs = $state<NodeInfo[]>([]);
 
   onMount(() => {
     const mq = matchMedia("(prefers-color-scheme: dark)");
     const onTheme = () => (dark = isDark());
     mq.addEventListener("change", onTheme);
-    return () => mq.removeEventListener("change", onTheme);
+    return () => {
+      mq.removeEventListener("change", onTheme);
+      clearTimeout(timer);
+      app.hovered = null;
+    };
   });
 
   // Re-render on any input change; debounced so window resizes stay smooth.
@@ -53,9 +59,10 @@
     const W = Math.round(w * dpr);
     const H = Math.round(h * dpr);
     busy = true;
-    const buf = await api.treemap({ id, width: W, height: H, scale: dpr, dark: d, kind, ext });
+    const buf = await attempt(() => api.treemap({ id, width: W, height: H, scale: dpr, dark: d, kind, ext }));
     if (my !== token) return;
     busy = false;
+    if (!buf || !base) return;
     const dv = new DataView(buf);
     const bw = dv.getUint32(0, true);
     const bh = dv.getUint32(4, true);
@@ -69,8 +76,7 @@
     overlay.width = bw;
     overlay.height = bh;
     base.getContext("2d")!.putImageData(new ImageData(px, bw, bh), 0, 0);
-    hoverIdx = -1;
-    drawOverlay();
+    clearHover();
   }
 
   function leafAt(cx: number, cy: number): number {
@@ -128,9 +134,13 @@
   $effect(() => {
     const f = app.focus;
     if (!f) return;
-    api.ancestors(f.id).then(async (ids) => {
-      crumbs = await Promise.all(ids.map((i) => api.nodeInfo(i)));
+    let stale = false;
+    attempt(async () => {
+      const ids = await api.ancestors(f.id);
+      const nodes = await Promise.all(ids.map((i) => api.nodeInfo(i)));
+      if (!stale) crumbs = nodes;
     });
+    return () => (stale = true);
   });
 
   let hoverSeq = 0;
@@ -151,14 +161,24 @@
       return;
     }
     const id = meta[i * 6 + 4];
+    const rest = (meta[i * 6 + 5] & REST) !== 0;
+    // Area is proportional to size, which is all we know about these items.
+    const share = (geom![i * 6 + 2] * geom![i * 6 + 3]) / (base.width * base.height);
     const seq = ++hoverSeq;
-    const [node, [path]] = await Promise.all([api.nodeInfo(id), api.paths([id])]);
+    let node: NodeInfo, path: string;
+    try {
+      [node, [path]] = await Promise.all([api.nodeInfo(id), api.paths([id])]);
+    } catch {
+      return;
+    }
     if (seq !== hoverSeq) return;
-    tip = { x: tx, y: ty, node, path };
-    app.hovered = { node, path };
+    const size = rest ? Math.round(share * (app.focus?.size ?? 0)) : node.size;
+    tip = { x: tx, y: ty, name: rest ? `Smaller items in ${shortPath(node.name, app.home)}` : node.name, size, hidden: node.inHidden, path };
+    app.hovered = { size, path };
   }
 
-  function onLeave() {
+  function clearHover() {
+    hoverSeq++;
     hoverIdx = -1;
     tip = null;
     app.hovered = null;
@@ -180,7 +200,9 @@
   async function onContext(e: MouseEvent) {
     e.preventDefault();
     if (hoverIdx < 0 || !meta) return;
-    const node = await api.nodeInfo(meta[hoverIdx * 6 + 4]);
+    const id = meta[hoverIdx * 6 + 4];
+    const node = await attempt(() => api.nodeInfo(id));
+    if (!node) return;
     app.selected = node;
     app.menu = { x: e.clientX, y: e.clientY, node };
   }
@@ -211,20 +233,21 @@
     bind:clientWidth={cssW}
     bind:clientHeight={cssH}
     onmousemove={onMove}
-    onmouseleave={onLeave}
+    onmouseleave={clearHover}
     onclick={onClick}
     ondblclick={onDbl}
     oncontextmenu={onContext}
   >
     <canvas bind:this={base}></canvas>
     <canvas bind:this={overlay}></canvas>
+    {#if app.focus?.size === 0}<p class="blank">Nothing in this folder takes up space.</p>{/if}
     {#if tip}
       <div class="tip" style:left="{tipLeft}px" style:top="{tipTop}px">
-        <div class="tname">{tip.node.name}</div>
+        <div class="tname">{tip.name}</div>
         <div class="tmeta">
-          <b>{bytes(tip.node.size)}</b>
-          {#if app.focus}<span>{percent(tip.node.size, app.focus.size)} of this view</span>{/if}
-          {#if tip.node.inHidden}<span class="hid"><i class="hatch"></i>Hidden</span>{/if}
+          <b>{bytes(tip.size)}</b>
+          {#if app.focus}<span>{percent(tip.size, app.focus.size)} of this view</span>{/if}
+          {#if tip.hidden}<span class="hid"><i class="hatch"></i>Hidden</span>{/if}
         </div>
         <div class="tpath">{shortPath(tip.path, app.home)}</div>
       </div>
@@ -293,6 +316,14 @@
     inset: 0;
     width: 100%;
     height: 100%;
+  }
+  .blank {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    margin: 0;
+    color: var(--text-2);
   }
   .stage.busy canvas:first-child {
     opacity: 0.92;

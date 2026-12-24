@@ -1,16 +1,21 @@
 <script lang="ts">
-  import { app, revealInTree } from "../lib/state.svelte";
+  import { app, attempt, revealInTree } from "../lib/state.svelte";
   import { api, type NodeInfo } from "../lib/api";
   import { bytes, age, shortPath, truncMiddle } from "../lib/format";
   import { kindColor } from "../lib/kinds";
-  import { trashNode } from "../lib/actions";
+  import { reveal, trashNode } from "../lib/actions";
 
-  let { items, scale }: { items: NodeInfo[]; scale: number } = $props();
+  let { items, empty }: { items: NodeInfo[]; empty: string } = $props();
+  const scale = $derived(Math.max(1, items[0]?.size ?? 1));
   let paths = $state<string[]>([]);
 
   $effect(() => {
     const ids = items.map((i) => i.id);
-    api.paths(ids).then((p) => (paths = p));
+    let stale = false;
+    attempt(() => api.paths(ids)).then((p) => {
+      if (!stale) paths = p ?? [];
+    });
+    return () => (stale = true);
   });
 
   function parentOf(p: string | undefined) {
@@ -46,17 +51,23 @@
       <div class="when num">{age(n.mtime)}</div>
       <div class="acts">
         <button class="btn" onclick={() => revealInTree(n.id)}>Show in tree</button>
-        <button class="btn" onclick={() => api.reveal(n.id)}>Reveal in Finder</button>
+        <button class="btn" onclick={() => reveal(n.id)}>Reveal in Finder</button>
         <button class="btn danger" onclick={() => trashNode(n)} aria-label="Move {n.name} to the Trash">Trash</button>
       </div>
     </div>
   {/each}
 </div>
+{#if !items.length}<p class="empty">{empty}</p>{/if}
 
 <style>
   .list {
     display: flex;
     flex-direction: column;
+  }
+  .empty {
+    margin: 0;
+    padding: 28px 20px;
+    color: var(--text-2);
   }
   .item {
     display: grid;

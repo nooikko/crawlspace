@@ -1,5 +1,7 @@
 //! Known macOS space hogs, developer leftovers, and per-app data footprints.
 
+use std::collections::BTreeMap;
+
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 
@@ -18,6 +20,14 @@ pub struct Insight {
     /// Node ids of the matching locations, largest first (max 50).
     pub nodes: Vec<u32>,
     pub path: String,
+}
+
+#[derive(Serialize)]
+pub struct InsightReport {
+    pub items: Vec<Insight>,
+    /// Bytes per group. Locations nested in one another count once, so this can
+    /// be less than the sum of the group's items.
+    pub groups: BTreeMap<&'static str, u64>,
 }
 
 struct Known {
@@ -91,9 +101,24 @@ fn expand(p: &str, home: &str) -> String {
     }
 }
 
-pub fn insights(tree: &Tree) -> Vec<Insight> {
+/// Bytes covered by a set of nodes, counting nested ones once.
+pub fn union_size(tree: &Tree, mut ids: Vec<u32>) -> u64 {
+    ids.sort_unstable();
+    let (mut total, mut covered) = (0, 0);
+    for id in ids {
+        if id >= covered {
+            let n = &tree.nodes[id as usize];
+            total += n.size;
+            covered = n.end;
+        }
+    }
+    total
+}
+
+pub fn insights(tree: &Tree) -> InsightReport {
     let home = home();
     let mut out = Vec::new();
+    let mut members: BTreeMap<&'static str, Vec<u32>> = BTreeMap::new();
     for k in KNOWN {
         let path = expand(k.path, &home);
         // `/System/Volumes/Data/...` is reachable via firmlinks too.
@@ -101,6 +126,7 @@ pub fn insights(tree: &Tree) -> Vec<Insight> {
         if let Some(id) = id {
             let size = tree.nodes[id as usize].size;
             if size > 0 {
+                members.entry(k.group).or_default().push(id);
                 out.push(Insight {
                     key: k.key.into(),
                     title: k.title.into(),
@@ -138,6 +164,7 @@ pub fn insights(tree: &Tree) -> Vec<Insight> {
         }
         let size: u64 = ids.iter().map(|&i| tree.nodes[i as usize].size).sum();
         let count = ids.len() as u32;
+        members.entry("Developer").or_default().extend(&ids);
         ids.sort_unstable_by(|a, b| tree.nodes[*b as usize].size.cmp(&tree.nodes[*a as usize].size));
         ids.truncate(50);
         out.push(Insight {
@@ -152,7 +179,8 @@ pub fn insights(tree: &Tree) -> Vec<Insight> {
         });
     }
     out.sort_unstable_by(|a, b| b.size.cmp(&a.size));
-    out
+    let groups = members.into_iter().map(|(g, ids)| (g, union_size(tree, ids))).collect();
+    InsightReport { items: out, groups }
 }
 
 // ---------------------------------------------------------------------------
@@ -162,6 +190,8 @@ pub fn insights(tree: &Tree) -> Vec<Insight> {
 #[serde(rename_all = "camelCase")]
 pub struct AppPart {
     pub location: &'static str,
+    /// File or folder name inside that location.
+    pub name: String,
     pub id: u32,
     pub size: u64,
 }
@@ -193,7 +223,7 @@ const LIB_LOCATIONS: &[(&str, &str)] = &[
 ];
 
 struct AppIndex {
-    by_bundle: FxHashMap<String, (String, String)>, // lowercase bundle id -> (name, path)
+    by_bundle: FxHashMap<String, (String, String, String)>, // lowercase bundle id -> (name, path, bundle id)
     by_name: FxHashMap<String, (String, String)>,   // lowercase name -> (bundle id, path)
 }
 
@@ -212,7 +242,7 @@ fn read_apps(home: &str) -> AppIndex {
             let Some(bid) = dict.get("CFBundleIdentifier").and_then(|x| x.as_string()) else { continue };
             let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or(bid).to_string();
             let path = p.to_string_lossy().into_owned();
-            idx.by_bundle.insert(bid.to_lowercase(), (name.clone(), path.clone()));
+            idx.by_bundle.insert(bid.to_lowercase(), (name.clone(), path.clone(), bid.to_string()));
             idx.by_name.insert(name.to_lowercase(), (bid.to_string(), path));
         }
     }
@@ -242,8 +272,8 @@ fn resolve(raw: &str, idx: &AppIndex) -> (String, Option<String>) {
         // Try the id and progressively shorter prefixes (helpers, extensions).
         let mut probe = lower.as_str();
         loop {
-            if let Some((name, _)) = idx.by_bundle.get(probe) {
-                return (name.clone(), Some(probe.to_string()));
+            if let Some((name, _, bid)) = idx.by_bundle.get(probe) {
+                return (name.clone(), Some(bid.clone()));
             }
             match probe.rfind('.') {
                 Some(p) if probe[..p].contains('.') => probe = &probe[..p],
@@ -289,12 +319,12 @@ pub fn app_footprints(tree: &Tree) -> Option<Vec<AppFootprint>> {
                 e.bundle_id = bid;
             }
             e.data_size += size;
-            e.parts.push(AppPart { location: label, id: c, size });
+            e.parts.push(AppPart { location: label, name: tree.name(c).to_string(), id: c, size });
         }
     }
 
     // Attach installed bundles when /Applications is part of the scan.
-    for (name, path) in idx.by_bundle.values() {
+    for (name, path, _) in idx.by_bundle.values() {
         let Some(id) = tree.find(path) else { continue };
         let key = name.to_lowercase();
         let e = map.entry(key).or_insert_with(|| AppFootprint {

@@ -12,6 +12,7 @@ use std::time::Instant;
 use dashmap::DashSet;
 use parking_lot::Mutex;
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 
 pub const F_DIR: u8 = 1;
@@ -27,7 +28,7 @@ const UF_HIDDEN: u32 = 0x8000;
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
 const SF_DATALESS: u32 = 0x4000_0000;
 const VREG: u32 = 1;
-const VDIR: u32 = 2;
+pub(crate) const VDIR: u32 = 2;
 
 const BULK_BUF: usize = 256 * 1024;
 
@@ -40,6 +41,15 @@ pub struct FileRec {
     pub flags: u8,
 }
 
+/// A file with more than one name. `group` is the same for all of them; the
+/// scan fills it in once it has seen everything.
+pub struct LinkRec {
+    pub file: u32,
+    pub group: u32,
+    dev: i32,
+    inode: u64,
+}
+
 /// Result of scanning one directory, owning its children. Names of files and
 /// immediate subdirectories live in `names`; `name_off/len` of a `DirScan`
 /// index into its *parent's* `names`.
@@ -48,6 +58,13 @@ pub struct DirScan {
     pub names: Vec<u8>,
     pub files: Vec<FileRec>,
     pub dirs: Vec<DirScan>,
+    /// Hard links among `files`, in the same order.
+    pub links: Vec<LinkRec>,
+    /// Whether there are any in this subtree.
+    has_links: bool,
+    /// Bytes in `files` that another name was already counted for. Only the
+    /// running totals use this: it depends on which name was seen first.
+    repeats: u64,
     pub size: u64,
     pub logical: u64,
     pub file_count: u64,
@@ -123,6 +140,12 @@ impl ScanCtx {
         }
     }
 
+    fn note_denied(&self, path: &[u8]) {
+        if self.denied.fetch_add(1, Ordering::Relaxed) < 200 {
+            self.denied_paths.lock().push(String::from_utf8_lossy(path).into_owned());
+        }
+    }
+
     fn new_live(&self, name: String, parent: Option<Arc<LiveNode>>, depth: u8) -> Arc<LiveNode> {
         let mut v = self.live.lock();
         let n = Arc::new(LiveNode {
@@ -142,7 +165,7 @@ impl ScanCtx {
     /// within each parent. Sizes keep growing until `done` is set.
     pub fn live_snapshot(&self) -> Vec<LiveItem> {
         let nodes: Vec<Arc<LiveNode>> = self.live.lock().clone();
-        let mut kids: rustc_hash::FxHashMap<u32, Vec<usize>> = Default::default();
+        let mut kids: FxHashMap<u32, Vec<usize>> = Default::default();
         for (i, n) in nodes.iter().enumerate() {
             if let Some(p) = &n.parent {
                 kids.entry(p.id).or_default().push(i);
@@ -215,7 +238,44 @@ pub fn scan_root(ctx: &ScanCtx, root: &str) -> DirScan {
     let mut d = scan_dir(ctx, path, None, dev, &live, 0);
     live.done.store(true, Ordering::Relaxed);
     d.mtime = mtime;
+    credit_links(&mut d, &mut FxHashMap::default());
     d
+}
+
+/// Give each hard-linked file's size to one of its names and zero the others.
+/// The walk runs in parallel, so the first name it saw would differ from scan to
+/// scan. Take the first by name instead, looking at a folder's own files before
+/// its subfolders. Returns the bytes taken off this subtree.
+fn credit_links(d: &mut DirScan, seen: &mut FxHashMap<(i32, u64), u32>) -> u64 {
+    if !d.has_links {
+        return 0;
+    }
+    let mut cut = 0;
+    let names = &d.names;
+    let name = |off: u32, len: u16| &names[off as usize..off as usize + len as usize];
+    let files = &mut d.files;
+    let mut order: Vec<usize> = (0..d.links.len()).collect();
+    order.sort_unstable_by_key(|&i| {
+        let f = &files[d.links[i].file as usize];
+        name(f.name_off, f.name_len)
+    });
+    for i in order {
+        let l = &mut d.links[i];
+        let next = seen.len() as u32;
+        l.group = *seen.entry((l.dev, l.inode)).or_insert(next);
+        if l.group != next {
+            let f = &mut files[l.file as usize];
+            f.flags |= F_HARDLINK;
+            cut += std::mem::take(&mut f.alloc);
+        }
+    }
+    let mut order: Vec<usize> = (0..d.dirs.len()).filter(|&i| d.dirs[i].has_links).collect();
+    order.sort_unstable_by_key(|&i| name(d.dirs[i].name_off, d.dirs[i].name_len));
+    for i in order {
+        cut += credit_links(&mut d.dirs[i], seen);
+    }
+    d.size -= cut;
+    cut
 }
 
 fn stat_dev_mtime(path: &[u8]) -> Option<(i32, u32)> {
@@ -240,7 +300,7 @@ thread_local! {
 }
 
 /// Owned directory fd, closed on drop.
-struct Fd(i32);
+pub(crate) struct Fd(i32);
 impl Drop for Fd {
     fn drop(&mut self) {
         unsafe { libc::close(self.0) };
@@ -249,7 +309,7 @@ impl Drop for Fd {
 
 /// Open a directory relative to its parent's fd so the kernel doesn't re-walk
 /// (and lock) every shared ancestor on each open.
-fn open_dir(path: &[u8], at: Option<(&Fd, &[u8])>) -> Result<Fd, i32> {
+pub(crate) fn open_dir(path: &[u8], at: Option<(&Fd, &[u8])>) -> Result<Fd, i32> {
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     let fd = match at {
         Some((parent, name)) => {
@@ -309,10 +369,7 @@ fn scan_dir(
         }
         Err(_) => {
             out.flags |= F_DENIED;
-            let n = ctx.denied.fetch_add(1, Ordering::Relaxed);
-            if n < 200 {
-                ctx.denied_paths.lock().push(String::from_utf8_lossy(&path).into_owned());
-            }
+            ctx.note_denied(&path);
         }
     }
 
@@ -327,6 +384,7 @@ fn scan_dir(
     // directories that adds hundreds of MB at peak.
     out.files.shrink_to_fit();
     out.names.shrink_to_fit();
+    out.links.shrink_to_fit();
 
     let mut file_bytes = 0u64;
     for f in &out.files {
@@ -334,11 +392,12 @@ fn scan_dir(
         out.logical += f.logical;
     }
     ctx.files.fetch_add(out.files.len() as u64, Ordering::Relaxed);
-    ctx.bytes.fetch_add(file_bytes, Ordering::Relaxed);
+    let new_bytes = file_bytes - out.repeats;
+    ctx.bytes.fetch_add(new_bytes, Ordering::Relaxed);
     // Feed the running totals of every live ancestor (at most LIVE_DEPTH + 1).
     let mut cur = Some(live);
     while let Some(n) = cur {
-        n.bytes.fetch_add(file_bytes, Ordering::Relaxed);
+        n.bytes.fetch_add(new_bytes, Ordering::Relaxed);
         n.files.fetch_add(out.files.len() as u64, Ordering::Relaxed);
         cur = n.parent.as_ref();
     }
@@ -362,12 +421,14 @@ fn scan_dir(
     out.file_count = out.files.len() as u64;
     out.node_count = 1 + out.files.len() as u64;
     out.name_bytes = out.names.len() as u64;
+    out.has_links = !out.links.is_empty();
     for d in &dirs {
         out.name_bytes += d.name_bytes;
         out.size += d.size;
         out.logical += d.logical;
         out.file_count += d.file_count;
         out.node_count += d.node_count;
+        out.has_links |= d.has_links;
     }
     out.dirs = dirs;
     out
@@ -412,15 +473,15 @@ fn descend(
 }
 
 #[inline]
-fn rd_u32(b: &[u8], p: usize) -> u32 {
+pub(crate) fn rd_u32(b: &[u8], p: usize) -> u32 {
     u32::from_ne_bytes(b[p..p + 4].try_into().unwrap())
 }
 #[inline]
-fn rd_i32(b: &[u8], p: usize) -> i32 {
+pub(crate) fn rd_i32(b: &[u8], p: usize) -> i32 {
     i32::from_ne_bytes(b[p..p + 4].try_into().unwrap())
 }
 #[inline]
-fn rd_i64(b: &[u8], p: usize) -> i64 {
+pub(crate) fn rd_i64(b: &[u8], p: usize) -> i64 {
     i64::from_ne_bytes(b[p..p + 8].try_into().unwrap())
 }
 
@@ -431,6 +492,14 @@ fn push_name(names: &mut Vec<u8>, name: &[u8]) -> (u32, u16) {
     (off, name.len() as u16)
 }
 
+/// Call before pushing the file itself.
+fn note_link(ctx: &ScanCtx, out: &mut DirScan, dev: i32, inode: u64, alloc: u64) {
+    out.links.push(LinkRec { file: out.files.len() as u32, group: 0, dev, inode });
+    if !ctx.inodes.insert((dev, inode)) {
+        out.repeats += alloc;
+    }
+}
+
 fn list_bulk(
     ctx: &ScanCtx,
     fd: &Fd,
@@ -439,7 +508,6 @@ fn list_bulk(
     out: &mut DirScan,
     pending: &mut Vec<PendingDir>,
 ) -> Result<(), i32> {
-    let fd = fd.0;
     let mut al: libc::attrlist = unsafe { std::mem::zeroed() };
     al.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
     al.commonattr = libc::ATTR_CMN_RETURNED_ATTRS
@@ -451,16 +519,25 @@ fn list_bulk(
         | libc::ATTR_CMN_FLAGS
         | libc::ATTR_CMN_FILEID;
     al.fileattr = libc::ATTR_FILE_LINKCOUNT | libc::ATTR_FILE_ALLOCSIZE | libc::ATTR_FILE_DATALENGTH;
+    bulk_entries(fd, &mut al, 0, buf, |e| parse_entry(ctx, e, dev, out, pending))
+}
 
-    let mut result = Ok(());
+/// Call `each` with the packed attributes of every entry in a directory.
+pub(crate) fn bulk_entries(
+    fd: &Fd,
+    al: &mut libc::attrlist,
+    options: u64,
+    buf: &mut [u8],
+    mut each: impl FnMut(&[u8]),
+) -> Result<(), i32> {
     loop {
         let n = unsafe {
             libc::getattrlistbulk(
-                fd,
-                &mut al as *mut _ as *mut libc::c_void,
+                fd.0,
+                al as *mut _ as *mut libc::c_void,
                 buf.as_mut_ptr() as *mut libc::c_void,
                 buf.len(),
-                0,
+                options,
             )
         };
         if n < 0 {
@@ -468,20 +545,18 @@ fn list_bulk(
             if e == libc::EINTR {
                 continue;
             }
-            result = Err(e);
-            break;
+            return Err(e);
         }
         if n == 0 {
-            break;
+            return Ok(());
         }
         let mut entry = 0usize;
         for _ in 0..n {
             let len = rd_u32(buf, entry) as usize;
-            parse_entry(ctx, &buf[entry..entry + len], dev, out, pending);
+            each(&buf[entry..entry + len]);
             entry += len;
         }
     }
-    result
 }
 
 fn parse_entry(
@@ -573,9 +648,8 @@ fn parse_entry(
     if bsd_flags & SF_DATALESS != 0 {
         flags |= F_CLOUD;
     }
-    if objtype == VREG && linkcount > 1 && !ctx.inodes.insert((dev, fileid)) {
-        flags |= F_HARDLINK;
-        alloc = 0;
+    if objtype == VREG && linkcount > 1 {
+        note_link(ctx, out, dev, fileid, alloc);
     }
     let (name_off, name_len) = push_name(&mut out.names, name);
     out.files.push(FileRec { alloc, logical, name_off, mtime, name_len, flags });
@@ -595,7 +669,7 @@ fn list_fallback(
     let p = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
     let Ok(rd) = std::fs::read_dir(p) else {
         out.flags |= F_DENIED;
-        ctx.denied.fetch_add(1, Ordering::Relaxed);
+        ctx.note_denied(path);
         return;
     };
     for ent in rd.flatten() {
@@ -613,13 +687,15 @@ fn list_fallback(
             if d != dev && !ctx.allowed_devs.contains(&d) {
                 flags |= F_SKIPPED;
             }
+            if std::str::from_utf8(name).is_ok_and(crate::kinds::is_package_dir) {
+                flags |= F_PACKAGE;
+            }
             let (name_off, name_len) = push_name(&mut out.names, name);
             pending.push(PendingDir { name_off, name_len, flags, mtime, dev: d });
         } else {
-            let mut alloc = md.blocks() * 512;
-            if md.is_file() && md.nlink() > 1 && !ctx.inodes.insert((md.dev() as i32, md.ino())) {
-                flags |= F_HARDLINK;
-                alloc = 0;
+            let alloc = md.blocks() * 512;
+            if md.is_file() && md.nlink() > 1 {
+                note_link(ctx, out, md.dev() as i32, md.ino(), alloc);
             }
             let (name_off, name_len) = push_name(&mut out.names, name);
             out.files.push(FileRec { alloc, logical: md.len(), name_off, mtime, name_len, flags });
@@ -674,10 +750,12 @@ struct Mount {
 fn mounts() -> Vec<Mount> {
     let mut out = Vec::new();
     unsafe {
-        let mut buf: *mut libc::statfs = std::ptr::null_mut();
-        let n = libc::getmntinfo(&mut buf, libc::MNT_NOWAIT);
-        for i in 0..n.max(0) as usize {
-            let s = &*buf.add(i);
+        // Not getmntinfo: its buffer is shared by every thread in the process.
+        let n = libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT).max(0) as usize;
+        let mut buf: Vec<libc::statfs> = vec![std::mem::zeroed(); n + 8];
+        let bytes = std::mem::size_of_val(buf.as_slice()) as libc::c_int;
+        let n = libc::getfsstat(buf.as_mut_ptr(), bytes, libc::MNT_NOWAIT).max(0) as usize;
+        for s in buf.iter().take(n) {
             let cstr = |a: &[libc::c_char]| {
                 std::ffi::CStr::from_ptr(a.as_ptr()).to_string_lossy().into_owned()
             };

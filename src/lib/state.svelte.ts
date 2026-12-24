@@ -22,24 +22,24 @@ class AppState {
   focus = $state<NodeInfo | null>(null);
   /** Selected row / treemap block. */
   selected = $state<NodeInfo | null>(null);
-  hovered = $state<{ node: NodeInfo | null; path: string } | null>(null);
+  hovered = $state<{ size: number; path: string } | null>(null);
   highlight = $state<Highlight>({ kind: null, ext: null });
   insights = $state<Insight[]>([]);
+  insightTotals = $state<Record<string, number>>({});
   insightKey = $state<string | null>(null);
   menu = $state<{ x: number; y: number; node: NodeInfo } | null>(null);
   /** Bumped whenever the tree changes (rescan, trash), to refetch views. */
   version = $state(0);
-  /** Request the tree view to reveal and select this node. */
-  revealRequest = $state<{ id: number; seq: number } | null>(null);
+  /** Request the tree view to reveal and select this node. The tree clears it. */
+  revealRequest = $state<{ id: number } | null>(null);
   toast = $state<{ text: string; tone: "info" | "error" } | null>(null);
 }
 
 export const app = new AppState();
 
-let seq = 0;
 export function revealInTree(id: number) {
   app.view = "explorer";
-  app.revealRequest = { id, seq: ++seq };
+  app.revealRequest = { id };
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -47,4 +47,13 @@ export function showToast(text: string, tone: "info" | "error" = "info") {
   app.toast = { text, tone };
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (app.toast = null), 4200);
+}
+
+/** Run something the user asked for, and tell them if it fails. */
+export async function attempt<T>(fn: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await fn();
+  } catch (e) {
+    showToast(String(e), "error");
+  }
 }

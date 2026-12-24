@@ -13,6 +13,12 @@ export function bytes(n: number, digits = 1): string {
   return `${v.toFixed(d)} ${UNITS[i]}`;
 }
 
+/** What deleting something frees: one figure, or a range if it can't be pinned down. */
+export function freed({ min, max }: { min: number; max: number }): string {
+  if (bytes(min) === bytes(max)) return bytes(max);
+  return min ? `${bytes(min)} to ${bytes(max)}` : `up to ${bytes(max)}`;
+}
+
 export function count(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
   if (n >= 10_000) return `${Math.round(n / 1000)}k`;

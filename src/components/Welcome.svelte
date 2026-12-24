@@ -1,7 +1,6 @@
 <script lang="ts">
   import { app } from "../lib/state.svelte";
-  import { startScan, chooseFolder } from "../lib/actions";
-  import { api } from "../lib/api";
+  import { startScan, chooseFolder, openFullDiskAccess } from "../lib/actions";
   import { bytes, shortPath } from "../lib/format";
 
   const disk = $derived(app.places.find((p) => p.path === "/"));
@@ -54,7 +53,7 @@
           macOS protects these folders until you give Crawlspace Full Disk Access. Turn it on in Privacy &amp;
           Security, then reopen the app.
         </div>
-        <button class="btn" onclick={() => api.openFullDiskAccess()}>Open Privacy &amp; Security</button>
+        <button class="btn" onclick={openFullDiskAccess}>Open Privacy &amp; Security</button>
       </div>
     {/if}
   </div>

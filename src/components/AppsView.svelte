@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { app, revealInTree } from "../lib/state.svelte";
+  import { app, attempt, revealInTree } from "../lib/state.svelte";
   import { api, type AppFootprint } from "../lib/api";
   import { bytes, count } from "../lib/format";
-  import { trashNode, startScan } from "../lib/actions";
+  import { reveal, trashNode, startScan } from "../lib/actions";
   import ViewHeader from "./ViewHeader.svelte";
 
   let apps = $state<AppFootprint[] | null | undefined>(undefined);
@@ -11,7 +11,11 @@
 
   $effect(() => {
     app.version;
-    api.apps().then((a) => (apps = a));
+    let stale = false;
+    attempt(api.apps).then((a) => {
+      if (!stale && a !== undefined) apps = a;
+    });
+    return () => (stale = true);
   });
 
   // Lightness steps for Library locations; the app bundle itself uses the apps hue.
@@ -38,7 +42,8 @@
   const dataTotal = $derived((apps ?? []).reduce((s, a) => s + a.dataSize, 0));
 
   async function trashPart(id: number) {
-    await trashNode(await api.nodeInfo(id));
+    const node = await attempt(() => api.nodeInfo(id));
+    if (node) await trashNode(node);
   }
 </script>
 
@@ -89,17 +94,17 @@
                   <span class="num">{bytes(a.appSize)}</span>
                   <span class="acts">
                     <button class="btn" onclick={() => revealInTree(a.appId!)}>Show in tree</button>
-                    <button class="btn" onclick={() => api.reveal(a.appId!)}>Reveal in Finder</button>
+                    <button class="btn" onclick={() => reveal(a.appId!)}>Reveal in Finder</button>
                   </span>
                 </div>
               {/if}
               {#each a.parts as p}
                 <div class="part">
-                  <span>{p.location}</span>
+                  <span class="pname">{p.location} <span class="bid">{p.name}</span></span>
                   <span class="num">{bytes(p.size)}</span>
                   <span class="acts">
                     <button class="btn" onclick={() => revealInTree(p.id)}>Show in tree</button>
-                    <button class="btn" onclick={() => api.reveal(p.id)}>Reveal in Finder</button>
+                    <button class="btn" onclick={() => reveal(p.id)}>Reveal in Finder</button>
                     <button class="btn danger" onclick={() => trashPart(p.id)}>Trash</button>
                   </span>
                 </div>
@@ -107,8 +112,12 @@
             </div>
           {/if}
         </div>
+      {:else}
+        <div class="empty">{query ? `No app matches “${query}”.` : "No app data in this scan."}</div>
       {/each}
     </div>
+  {:else}
+    <ViewHeader title="App data">Matching Library folders to your apps…</ViewHeader>
   {/if}
 </div>
 
@@ -123,6 +132,7 @@
   }
   .empty {
     padding: 24px 20px;
+    color: var(--text-2);
   }
   .tools {
     display: flex;
@@ -201,6 +211,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .pname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .stack {
     display: flex;
     height: 12px;
@@ -226,7 +241,7 @@
   }
   .part {
     display: grid;
-    grid-template-columns: 200px 90px 1fr;
+    grid-template-columns: minmax(200px, 420px) 90px 1fr;
     gap: 16px;
     align-items: center;
     padding: 4px 0;

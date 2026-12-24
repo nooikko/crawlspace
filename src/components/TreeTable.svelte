@@ -1,57 +1,68 @@
 <script lang="ts">
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
-  import { tick } from "svelte";
-  import { app } from "../lib/state.svelte";
+  import { tick, untrack } from "svelte";
+  import { app, attempt } from "../lib/state.svelte";
   import { api, type NodeInfo } from "../lib/api";
   import { bytes, count, percent, age, shortPath } from "../lib/format";
   import { kindColor } from "../lib/kinds";
-  import { trashNode, focusNode } from "../lib/actions";
+  import { trashNode, focusNode, reveal } from "../lib/actions";
 
   type Row =
     | { type: "node"; node: NodeInfo; depth: number; parentSize: number; open: boolean }
     | { type: "more"; parentId: number; depth: number; count: number; bytes: number };
 
   const ROW = 26;
+  /** Children fetched at a time; "Show more" asks for another page. */
+  const PAGE = 3000;
   const cache = new SvelteMap<number, { items: NodeInfo[]; total: number }>();
-  const expanded = new SvelteSet<number>();
+  const expanded = new SvelteSet<number>([0]);
   let root = $state<NodeInfo | null>(null);
   let scroller: HTMLDivElement;
   let scrollTop = $state(0);
   let viewH = $state(400);
 
+  let loading: Promise<unknown> = Promise.resolve();
+  let reloads = 0;
+
   $effect(() => {
     app.version;
-    reload();
+    loading = untrack(() => attempt(reload));
   });
 
+  // Fetch everything that's open first, then swap, so the table never blanks
+  // or jumps.
   async function reload() {
-    const keep = [...expanded];
-    cache.clear();
-    root = await api.nodeInfo(0);
-    if (keep.length === 0) keep.push(0);
-    for (const id of keep) {
-      try {
-        await load(id);
-      } catch {
-        expanded.delete(id);
-      }
-    }
-    if (!expanded.size) expanded.add(0);
+    const my = ++reloads;
+    const [top, ...pages] = await Promise.all([
+      api.nodeInfo(0),
+      ...[...expanded].map(async (id) => [id, await fetchPage(id, cache.get(id)?.items.length)] as const),
+    ]);
+    if (my !== reloads) return;
+    root = top;
+    const fresh = new Map(pages);
+    // A folder opened while this ran keeps the page it just loaded.
+    for (const id of [...cache.keys()]) if (!fresh.has(id) && !expanded.has(id)) cache.delete(id);
+    for (const [id, page] of fresh) cache.set(id, page);
   }
 
-  async function load(id: number) {
-    if (cache.has(id)) return;
-    const [items, total] = await api.children(id, 3000);
-    cache.set(id, { items, total });
+  async function fetchPage(id: number, limit = 0, include?: number) {
+    const [items, total] = await api.children(id, Math.max(PAGE, limit), include);
+    return { items, total };
   }
 
   async function toggle(n: NodeInfo) {
     if (!n.hasChildren) return;
     if (expanded.has(n.id)) expanded.delete(n.id);
     else {
-      await load(n.id);
-      expanded.add(n.id);
+      await attempt(async () => {
+        if (!cache.has(n.id)) cache.set(n.id, await fetchPage(n.id));
+        expanded.add(n.id);
+      });
     }
+  }
+
+  async function showMore(id: number) {
+    await attempt(async () => cache.set(id, await fetchPage(id, (cache.get(id)?.items.length ?? 0) + PAGE)));
   }
 
   const rows = $derived.by(() => {
@@ -94,24 +105,36 @@
   $effect(() => {
     const req = app.revealRequest;
     if (!req) return;
-    (async () => {
-      const chain = await api.ancestors(req.id);
-      for (const a of chain.slice(0, -1)) {
-        await load(a);
-        expanded.add(a);
-      }
-      app.selected = await api.nodeInfo(req.id);
-      await tick();
-      const i = rows.findIndex((r) => r.type === "node" && r.node.id === req.id);
-      if (i >= 0 && scroller) scroller.scrollTop = Math.max(0, i * ROW - scroller.clientHeight / 3);
-    })();
+    app.revealRequest = null;
+    untrack(() => attempt(() => showNode(req.id)));
   });
+
+  let shows = 0;
+  async function showNode(id: number) {
+    const my = ++shows;
+    await loading;
+    const chain = await api.ancestors(id);
+    for (const [i, a] of chain.slice(0, -1).entries()) {
+      const c = cache.get(a);
+      const next = chain[i + 1];
+      if (!c?.items.some((n) => n.id === next)) cache.set(a, await fetchPage(a, c?.items.length, next));
+      expanded.add(a);
+    }
+    const node = await api.nodeInfo(id);
+    if (my !== shows) return;
+    app.selected = node;
+    await tick();
+    const i = rows.findIndex((r) => r.type === "node" && r.node.id === id);
+    if (i >= 0 && scroller) scroller.scrollTop = Math.max(0, i * ROW - scroller.clientHeight / 3);
+  }
 
   async function onKey(e: KeyboardEvent) {
     const i = selIndex;
     const row = rows[i];
     const node = row?.type === "node" ? row.node : null;
-    const pick = (j: number) => {
+    // Rows that stand for "more items" can't be selected, so step over them.
+    const pick = (j: number, step = 1) => {
+      while (rows[j]?.type === "more") j += step;
       const r = rows[j];
       if (r?.type === "node") {
         select(r.node);
@@ -125,7 +148,7 @@
         break;
       case "ArrowUp":
         e.preventDefault();
-        pick(Math.max(0, i - 1));
+        pick(Math.max(0, i - 1), -1);
         break;
       case "ArrowRight":
         e.preventDefault();
@@ -162,7 +185,7 @@
     class="scroll"
     bind:this={scroller}
     bind:clientHeight={viewH}
-    onscroll={() => (scrollTop = scroller.scrollTop)}
+    onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}
     tabindex="0"
     role="treegrid"
     aria-label="Folder tree"
@@ -191,7 +214,7 @@
             aria-selected={app.selected?.id === n.id}
             aria-expanded={n.hasChildren ? r.open : undefined}
             onclick={() => select(n)}
-            ondblclick={() => (n.isDir ? toggle(n) : api.reveal(n.id))}
+            ondblclick={() => (n.isDir ? toggle(n) : reveal(n.id))}
             oncontextmenu={(e) => menu(e, n)}
           >
             <span class="name" style:padding-left="{8 + r.depth * 16}px">
@@ -229,7 +252,8 @@
         {:else}
           <div class="row more" style:transform="translateY({top}px)" role="row">
             <span class="name" style:padding-left="{8 + r.depth * 16 + 34}px">
-              {count(r.count)} smaller items, {bytes(r.bytes)} together
+              <span class="note">{count(r.count)} smaller items, {bytes(r.bytes)} together</span>
+              <button class="link" onclick={() => showMore(r.parentId)}>Show {count(Math.min(r.count, PAGE))} more</button>
             </span>
           </div>
         {/if}
@@ -379,6 +403,14 @@
   }
   .more {
     color: var(--text-3);
+  }
+  .note {
     font-style: italic;
+  }
+  .link {
+    color: var(--citrine-text);
+  }
+  .link:hover {
+    text-decoration: underline;
   }
 </style>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app, revealInTree } from "../lib/state.svelte";
-  import { api } from "../lib/api";
-  import { copyPath, trashNode, focusNode } from "../lib/actions";
+  import type { NodeInfo } from "../lib/api";
+  import { copyPath, trashNode, focusNode, reveal } from "../lib/actions";
 
   let el = $state<HTMLDivElement>();
   const m = $derived(app.menu);
@@ -9,10 +9,11 @@
   function close() {
     app.menu = null;
   }
-  async function run(fn: () => unknown) {
+  // Closing clears `m`, so the action gets the node handed to it.
+  function run(fn: (node: NodeInfo) => unknown) {
     const node = app.menu?.node;
     close();
-    if (node) await fn();
+    if (node) fn(node);
   }
   $effect(() => {
     if (m && el) el.querySelector("button")?.focus();
@@ -38,15 +39,15 @@
   <div class="menu" bind:this={el} style:left="{left}px" style:top="{top}px" role="menu" tabindex="-1" onkeydown={onKey}>
     <div class="title">{m.node.name}</div>
     {#if app.view !== "explorer"}
-      <button role="menuitem" onclick={() => run(() => revealInTree(m.node.id))}>Show in tree</button>
+      <button role="menuitem" onclick={() => run((n) => revealInTree(n.id))}>Show in tree</button>
     {/if}
     {#if m.node.isDir}
-      <button role="menuitem" onclick={() => run(() => { app.view = "explorer"; return focusNode(m.node.id); })}>Zoom treemap here</button>
+      <button role="menuitem" onclick={() => run((n) => { app.view = "explorer"; focusNode(n.id); })}>Zoom treemap here</button>
     {/if}
-    <button role="menuitem" onclick={() => run(() => api.reveal(m.node.id))}>Reveal in Finder</button>
-    <button role="menuitem" onclick={() => run(() => copyPath(m.node))}>Copy path</button>
+    <button role="menuitem" onclick={() => run((n) => reveal(n.id))}>Reveal in Finder</button>
+    <button role="menuitem" onclick={() => run(copyPath)}>Copy path</button>
     <hr />
-    <button role="menuitem" class="danger" disabled={m.node.id === 0} onclick={() => run(() => trashNode(m.node))}>Move to Trash…</button>
+    <button role="menuitem" class="danger" disabled={m.node.id === 0} onclick={() => run(trashNode)}>Move to Trash…</button>
   </div>
 {/if}
 

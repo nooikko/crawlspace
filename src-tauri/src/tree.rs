@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 use serde::Serialize;
 
 use crate::kinds;
-use crate::scanner::{DirScan, F_DELETED, F_DIR, F_HIDDEN, F_PACKAGE};
+use crate::scanner::{DirScan, F_DELETED, F_DIR, F_HARDLINK, F_HIDDEN, F_PACKAGE, F_SKIPPED};
 
 pub const A_IN_HIDDEN: u8 = 1;
 pub const A_IN_PACKAGE: u8 = 2;
@@ -33,6 +33,9 @@ pub struct Tree {
     pub nodes: Vec<Node>,
     pub names: Vec<u8>,
     pub exts: Vec<String>,
+    /// (group, node) for every hard link, sorted. One node per group carries the
+    /// size; the rest are `F_HARDLINK` and zero.
+    links: Vec<(u32, u32)>,
     pub root_path: String,
 }
 
@@ -94,10 +97,12 @@ impl Tree {
             exts: vec![String::new()],
             ext_map: FxHashMap::default(),
             ext_kind: vec![kinds::KIND_OTHER],
+            links: Vec::new(),
         };
         let display = root_path.clone();
         b.push_dir(root, display.as_bytes(), u32::MAX, 0);
-        Tree { nodes: b.nodes, names: b.names, exts: b.exts, root_path }
+        b.links.sort_unstable();
+        Tree { nodes: b.nodes, names: b.names, exts: b.exts, links: b.links, root_path }
     }
 
     #[inline]
@@ -132,7 +137,8 @@ impl Tree {
         }
     }
 
-    /// Live (non-deleted) children of `id`, in stored (largest-first) order.
+    /// Live (non-deleted) children of `id`, in stored order: largest first as of
+    /// the scan.
     pub fn children(&self, id: u32) -> impl Iterator<Item = u32> + '_ {
         let end = self.nodes[id as usize].end;
         let mut c = id + 1;
@@ -146,6 +152,24 @@ impl Tree {
             }
             None
         })
+    }
+
+    /// Live children ranked by current size. The stored order goes stale once
+    /// something is trashed.
+    pub fn children_by_size(&self, id: u32) -> Vec<u32> {
+        let mut v: Vec<u32> = self.children(id).collect();
+        v.sort_by_key(|&c| std::cmp::Reverse(self.nodes[c as usize].size));
+        v
+    }
+
+    /// The `limit` largest children and how many there are in all. Goes past
+    /// the limit if that's what it takes to reach `include`.
+    pub fn children_page(&self, id: u32, limit: usize, include: Option<u32>) -> (Vec<u32>, usize) {
+        let mut ids = self.children_by_size(id);
+        let total = ids.len();
+        let reach = include.and_then(|i| ids.iter().position(|&c| c == i)).map_or(0, |p| p + 1);
+        ids.truncate(limit.max(reach));
+        (ids, total)
     }
 
     pub fn path(&self, id: u32) -> String {
@@ -244,12 +268,12 @@ impl Tree {
         Breakdown { exts, kinds: kinds_out, hidden_bytes, total_bytes: self.nodes[id as usize].size }
     }
 
-    pub fn largest_files(&self, id: u32, n: usize, ext: Option<u16>) -> Vec<u32> {
+    pub fn largest_files(&self, id: u32, n: usize, ext: Option<u16>, kind: Option<u8>) -> Vec<u32> {
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
         let mut heap: BinaryHeap<Reverse<(u64, u32)>> = BinaryHeap::with_capacity(n + 1);
         self.walk(id, |i, node| {
-            if node.flags & F_DIR == 0 && ext.is_none_or(|e| e == node.ext) {
+            if node.flags & F_DIR == 0 && ext.is_none_or(|e| e == node.ext) && kind.is_none_or(|k| k == node.kind) {
                 if heap.len() < n {
                     heap.push(Reverse((node.size, i)));
                 } else if heap.peek().is_some_and(|m| m.0.0 < node.size) {
@@ -288,7 +312,14 @@ impl Tree {
     }
 
     /// Remove a node (after it was trashed) and fix up ancestor totals.
-    pub fn mark_deleted(&mut self, id: u32) {
+    /// Returns how many scanned folders went with it.
+    pub fn mark_deleted(&mut self, id: u32) -> u64 {
+        let mut dirs = 0;
+        self.walk(id, |_, n| {
+            dirs += (n.flags & F_DIR != 0 && n.flags & F_SKIPPED == 0) as u64;
+            true
+        });
+        let heirs = self.link_heirs(id);
         let (size, files) = {
             let n = &mut self.nodes[id as usize];
             n.flags |= F_DELETED;
@@ -301,6 +332,44 @@ impl Tree {
             n.files = n.files.saturating_sub(files);
             cur = n.parent;
         }
+        for (heir, size) in heirs {
+            self.nodes[heir as usize].flags &= !F_HARDLINK;
+            let mut cur = heir;
+            while cur != u32::MAX {
+                let n = &mut self.nodes[cur as usize];
+                n.size += size;
+                cur = n.parent;
+            }
+        }
+        dirs
+    }
+
+    /// Removing the name that carries a hard-linked file's size doesn't remove
+    /// the file. These are the names left in the tree that take the size over.
+    fn link_heirs(&self, id: u32) -> Vec<(u32, u64)> {
+        let gone = id..self.nodes[id as usize].end;
+        let live = |mut i: u32| {
+            while i != u32::MAX {
+                if self.nodes[i as usize].flags & F_DELETED != 0 {
+                    return false;
+                }
+                i = self.nodes[i as usize].parent;
+            }
+            true
+        };
+        let mut heirs = Vec::new();
+        for names in self.links.chunk_by(|a, b| a.0 == b.0) {
+            let Some(&(_, owner)) = names.iter().find(|(_, i)| gone.contains(i) && self.nodes[*i as usize].flags & F_HARDLINK == 0) else {
+                continue;
+            };
+            if !live(owner) {
+                continue;
+            }
+            if let Some(&(_, heir)) = names.iter().find(|(_, i)| !gone.contains(i) && live(*i)) {
+                heirs.push((heir, self.nodes[owner as usize].size));
+            }
+        }
+        heirs
     }
 }
 
@@ -310,6 +379,7 @@ struct Builder {
     exts: Vec<String>,
     ext_map: FxHashMap<Box<[u8]>, u16>,
     ext_kind: Vec<u8>,
+    links: Vec<(u32, u32)>,
 }
 
 impl Builder {
@@ -390,6 +460,9 @@ impl Builder {
                 let kind = if aux & A_IN_PACKAGE != 0 { kinds::KIND_APP } else { self.ext_kind[ext as usize] };
                 let (name_off, name_len) = self.push_name(nm);
                 let fid = self.nodes.len() as u32;
+                if let Ok(l) = d.links.binary_search_by_key(&tag, |l| l.file) {
+                    self.links.push((d.links[l].group, fid));
+                }
                 self.nodes.push(Node {
                     size: f.alloc,
                     name_off,
@@ -465,16 +538,114 @@ mod tests {
     }
 
     #[test]
+    fn hard_links_always_credit_the_same_name() {
+        let root = fixture("links");
+        // Many folders, so that a parallel walk doesn't always start with "a".
+        for i in 0..40 {
+            std::fs::create_dir_all(root.join(format!("d{i:02}/deep"))).unwrap();
+        }
+        std::fs::write(root.join("d00/deep/one"), vec![7u8; 400_000]).unwrap();
+        for i in 1..40 {
+            std::fs::hard_link(root.join("d00/deep/one"), root.join(format!("d{i:02}/two"))).unwrap();
+        }
+        let at = |t: &Tree, p: &str| t.find(root.join(p).to_str().unwrap()).unwrap();
+        let size = |t: &Tree, p: &str| t.nodes[at(t, p) as usize].size;
+        let sizes = |t: &Tree| (1..40).map(|i| size(t, &format!("d{i:02}"))).collect::<Vec<_>>();
+        for _ in 0..20 {
+            let t = build(&root);
+            assert!(size(&t, "d00") >= 400_000);
+            assert!(sizes(&t).iter().all(|&s| s == 0));
+            assert_eq!(t.nodes[0].size, t.children(0).map(|c| t.nodes[c as usize].size).sum::<u64>());
+        }
+
+        // The file outlives the name that carried its size.
+        let mut t = build(&root);
+        let (all, one) = (t.nodes[0].size, size(&t, "d00"));
+        t.mark_deleted(at(&t, "d00"));
+        assert_eq!(t.nodes[0].size, all);
+        let mut left = sizes(&t);
+        left.sort_unstable();
+        assert_eq!((left[37], left[38]), (0, one));
+        for i in 1..40 {
+            t.mark_deleted(at(&t, &format!("d{i:02}")));
+        }
+        assert_eq!(t.nodes[0].size, all - one);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn children_page_reaches_the_requested_item() {
+        let root = fixture("page");
+        let t = build(&root);
+        let all = t.children_by_size(0);
+        let last = *all.last().unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(t.children_page(0, 1, None), (all[..1].to_vec(), 3));
+        assert_eq!(t.children_page(0, 1, Some(last)), (all.clone(), 3));
+        assert_eq!(t.children_page(0, 2, Some(all[0])), (all[..2].to_vec(), 3));
+        assert_eq!(t.children_page(0, 1, Some(u32::MAX)), (all[..1].to_vec(), 3));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn delete_updates_ancestors() {
         let root = fixture("delete");
         let mut t = build(&root);
         let a = t.find(root.join(".hid/deep/a.bin").to_str().unwrap()).unwrap();
         let sz = t.nodes[a as usize].size;
         let before = t.nodes[0].size;
-        t.mark_deleted(a);
+        assert_eq!(t.mark_deleted(a), 0);
         assert_eq!(t.nodes[0].size, before - sz);
         let deep = t.find(root.join(".hid/deep").to_str().unwrap()).unwrap();
         assert_eq!(t.children(deep).count(), 0);
+        let hid = t.find(root.join(".hid").to_str().unwrap()).unwrap();
+        assert_eq!(t.mark_deleted(hid), 2);
+        assert_eq!(t.nodes[0].files, 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Trashing a file can leave a folder smaller than its later siblings, or
+    /// empty. The views must still rank and draw everything that's left.
+    #[test]
+    fn delete_keeps_siblings_ranked_and_drawn() {
+        let root = fixture("rerank");
+        let mut t = build(&root);
+        let id = |t: &Tree, p: &str| t.find(root.join(p).to_str().unwrap()).unwrap();
+        let (a, hid, vis, dot) = (id(&t, ".hid/deep/a.bin"), id(&t, ".hid"), id(&t, "vis"), id(&t, ".dotfile"));
+        assert_eq!(t.children_by_size(0), vec![hid, vis, dot]);
+        t.mark_deleted(a);
+        assert_eq!(t.children_by_size(0), vec![vis, dot, hid]);
+
+        let rects = crate::treemap::layout(&t, 0, 400.0, 300.0);
+        let drawn: Vec<u32> = rects
+            .chunks(crate::treemap::RECT_BYTES)
+            .map(|r| u32::from_le_bytes(r[32..36].try_into().unwrap()))
+            .collect();
+        assert_eq!(drawn, vec![id(&t, "vis/b.bin"), dot]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn nested_locations_count_once() {
+        let root = fixture("union");
+        let t = build(&root);
+        let id = |p: &str| t.find(root.join(p).to_str().unwrap()).unwrap();
+        let size = |i: u32| t.nodes[i as usize].size;
+        let (deep, hid, vis) = (id(".hid/deep"), id(".hid"), id("vis"));
+        assert_eq!(crate::insights::union_size(&t, vec![deep, vis, hid]), size(hid) + size(vis));
+        assert_eq!(crate::insights::union_size(&t, vec![deep, vis]), size(deep) + size(vis));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn largest_files_filters_by_kind_and_extension() {
+        let root = fixture("largest");
+        std::fs::write(root.join("vis/clip.mov"), vec![7u8; 20_000]).unwrap();
+        let t = build(&root);
+        let mov = t.find(root.join("vis/clip.mov").to_str().unwrap()).unwrap();
+        assert_eq!(t.largest_files(0, 10, None, None).len(), 4);
+        assert_eq!(t.largest_files(0, 10, None, Some(kinds::KIND_VIDEO)), vec![mov]);
+        assert_eq!(t.largest_files(0, 10, t.ext_id("mov"), None), vec![mov]);
         let _ = std::fs::remove_dir_all(root);
     }
 }
