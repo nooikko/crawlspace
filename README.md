@@ -70,7 +70,7 @@ open "src-tauri/target/release/bundle/macos/Crawlspace.app"
 - [How it works](docs/how-it-works.md): why it's fast, and exactly what the sizes mean
 - [Ask a question](https://github.com/nooikko/crawlspace/discussions) or
   [report a bug](https://github.com/nooikko/crawlspace/issues/new/choose)
-- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 Made by [@nooikko](https://github.com/nooikko). [MIT licensed](LICENSE), with
 [third-party licenses](THIRD_PARTY_LICENSES.md).
