@@ -2,7 +2,7 @@
   import { app } from "../lib/state.svelte";
   import { api, type Reclaim } from "../lib/api";
   import { openFullDiskAccess, reclaimable } from "../lib/actions";
-  import { bytes, count, duration, freed, shortPath, truncMiddle } from "../lib/format";
+  import { bytes, duration, freed, plural, shortPath, truncMiddle } from "../lib/format";
 
   let selPath = $state("");
   $effect(() => {
@@ -53,11 +53,11 @@
   {#if s}
     {#if s.denied > 0}
       <button class="warn" onclick={openFullDiskAccess} title={s.deniedPaths.slice(0, 12).join("\n")}>
-        {count(s.denied)} folders couldn't be read
+        {plural(s.denied, "folder")} couldn't be read
       </button>
     {/if}
-    <span>{count(s.files)} files</span>
-    <span>{count(s.dirs)} folders</span>
+    <span>{plural(s.files, "file")}</span>
+    <span>{plural(s.dirs, "folder")}</span>
     <span>Scanned in {duration(s.scanMs + s.buildMs)}</span>
     {#if s.volumeTotal}<span>{bytes(s.volumeFree)} free on disk</span>{/if}
   {/if}

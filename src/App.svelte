@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { app } from "./lib/state.svelte";
+  import { app, attempt } from "./lib/state.svelte";
   import { init, chooseFolder, startScan } from "./lib/actions";
   import { shortPath, truncMiddle } from "./lib/format";
   import Welcome from "./components/Welcome.svelte";
@@ -12,10 +12,11 @@
   import LargestView from "./components/LargestView.svelte";
   import InsightView from "./components/InsightView.svelte";
   import StatusBar from "./components/StatusBar.svelte";
+  import LoadState from "./components/LoadState.svelte";
   import ContextMenu from "./components/ContextMenu.svelte";
 
   onMount(() => {
-    init();
+    attempt(init);
   });
 
   const tabs = [
@@ -38,6 +39,7 @@
           <button
             class="tab"
             class:on={app.view === t.id}
+            aria-current={app.view === t.id ? "page" : undefined}
             onclick={() => (app.view = t.id)}>{t.label}</button
           >
         {/each}
@@ -61,26 +63,37 @@
     <div class="body">
       <Sidebar />
       <main>
-        {#if app.view === "explorer"}
-          <Explorer />
-        {:else if app.view === "apps"}
-          <AppsView />
-        {:else if app.view === "hidden"}
-          <HiddenView />
-        {:else if app.view === "largest"}
-          <LargestView />
-        {:else if app.view === "insight"}
-          <InsightView />
-        {/if}
+        <!-- Keyed, so a view that broke doesn't take the others with it. -->
+        {#key app.view}
+          <svelte:boundary onerror={(e) => console.error(e)}>
+            {#if app.view === "explorer"}
+              <Explorer />
+            {:else if app.view === "apps"}
+              <AppsView />
+            {:else if app.view === "hidden"}
+              <HiddenView />
+            {:else if app.view === "largest"}
+              <LargestView />
+            {:else if app.view === "insight"}
+              <InsightView />
+            {/if}
+            {#snippet failed(_, reset)}
+              <LoadState failed retry={reset} />
+            {/snippet}
+          </svelte:boundary>
+        {/key}
       </main>
     </div>
     <StatusBar />
   {/if}
 
   <ContextMenu />
-  {#if app.toast}
-    <div class="toast" class:error={app.toast.tone === "error"} role="status">{app.toast.text}</div>
-  {/if}
+  <!-- Always there, since screen readers only announce changes inside a live region. -->
+  <div role="status">
+    {#if app.toast}
+      <div class="toast" class:error={app.toast.tone === "error"}>{app.toast.text}</div>
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -88,6 +101,8 @@
     height: 100%;
     display: grid;
     grid-template-rows: 52px 1fr auto;
+    /* Not wider than the window, however long the path in the status bar. */
+    grid-template-columns: minmax(0, 1fr);
   }
   .bar {
     display: flex;

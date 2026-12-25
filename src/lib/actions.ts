@@ -17,7 +17,15 @@ export async function init() {
     }),
     listen<ScanSummary>("scan-done", async (e) => {
       app.summary = e.payload;
-      await attempt(loadTree);
+      try {
+        await loadTree();
+      } catch (err) {
+        // What was on screen belongs to the previous tree, so don't go back to it.
+        app.summary = app.focus = app.selected = null;
+        app.error = `The scan finished, but its results couldn't be loaded: ${err}`;
+        app.phase = "idle";
+        return;
+      }
       app.phase = "ready";
       if (devView) app.view = devView as typeof app.view;
       devView = null;
@@ -46,7 +54,6 @@ async function refreshSystem() {
 function backToResults() {
   app.phase = app.summary ? "ready" : "idle";
   app.progress = null;
-  if (app.summary && app.selected?.id) app.revealRequest = { id: app.selected.id };
 }
 
 async function loadTree() {
@@ -60,7 +67,7 @@ async function loadTree() {
   const [focus, selected] = await Promise.all([find(from?.focus), find(from?.selected)]);
   app.focus = focus;
   app.selected = selected;
-  app.revealRequest = selected.id ? { id: selected.id } : null;
+  app.revealRequest = null;
   app.hovered = null;
   if (!from) {
     app.highlight = { kind: null, ext: null };
@@ -71,15 +78,17 @@ async function loadTree() {
 }
 
 async function loadInsights() {
-  const { items, groups } = await api.insights();
-  app.insights = items;
-  app.insightTotals = groups;
+  const report = await attempt(api.insights);
+  // The old ones hold ids that may mean something else by now.
+  app.insights = report?.items ?? [];
+  app.insightTotals = report?.groups ?? {};
 }
 
 export async function startScan(path: string) {
   if (app.phase === "scanning") return;
   app.error = null;
   app.progress = null;
+  app.stopping = false;
   app.scanTarget = path;
   // Before the call: a small folder can be done by the time it returns.
   app.phase = "scanning";
@@ -90,6 +99,8 @@ export async function startScan(path: string) {
       resume = { root: app.summary.root, focus, selected };
     }
     await api.startScan(path);
+    // Stopped before there was a scan to stop.
+    if (app.stopping) await cancelScan();
   } catch (e) {
     backToResults();
     if (app.summary) showToast(String(e), "error");
@@ -103,7 +114,15 @@ export async function chooseFolder() {
 }
 
 export async function cancelScan() {
-  await attempt(api.cancelScan);
+  app.stopping = true;
+  await attempt(async () => {
+    try {
+      await api.cancelScan();
+    } catch (e) {
+      app.stopping = false;
+      throw e;
+    }
+  });
 }
 
 export async function reveal(id: number) {
@@ -164,7 +183,7 @@ export async function trashNode(node: NodeInfo) {
     if (!ok) return;
     const dirs = await api.trash(node.id, path);
     showToast(`Moved “${node.name}” to the Trash`);
-    await afterTrash(node, dirs);
+    await afterTrash(path, dirs);
   });
   trashing = false;
 }
@@ -178,19 +197,30 @@ function spaceNote(node: NodeInfo, space: Reclaim | null): string {
 }
 
 /** Refresh everything that might include the removed item. */
-async function afterTrash(node: NodeInfo, dirs: number) {
-  const survivor = (n: NodeInfo) => api.nodeInfo(n.id >= node.id && n.id < node.end ? node.parent : n.id);
-  if (app.selected) app.selected = await survivor(app.selected);
-  if (app.focus) app.focus = await survivor(app.focus);
+async function afterTrash(path: string, dirs: number) {
+  // By path, since a rescan may have renumbered everything while Finder was busy.
+  const survivor = async (n: NodeInfo) => {
+    const p = await api.nodePath(n.id);
+    const gone = p === path || p.startsWith(`${path}/`);
+    return api.nodeInfo(gone ? ((await api.findPath(path.slice(0, path.lastIndexOf("/")) || "/")) ?? 0) : n.id);
+  };
+  const { selected, focus } = app;
+  const [nextSelected, nextFocus] = await Promise.all([selected && survivor(selected), focus && survivor(focus)]);
+  // Unless the user moved on in the meantime.
+  if (app.selected === selected) app.selected = nextSelected;
+  if (app.focus === focus) app.focus = nextFocus;
   const root = await api.nodeInfo(0);
   if (app.summary) app.summary = { ...app.summary, bytes: root.size, files: root.files, dirs: app.summary.dirs - dirs };
   await loadInsights();
   app.version++;
 }
 
+let focuses = 0;
 export async function focusNode(id: number) {
+  const my = ++focuses;
   await attempt(async () => {
     const n = await api.nodeInfo(id);
-    app.focus = n.isDir ? n : await api.nodeInfo(n.parent);
+    const dir = n.isDir ? n : await api.nodeInfo(n.parent);
+    if (my === focuses) app.focus = dir;
   });
 }

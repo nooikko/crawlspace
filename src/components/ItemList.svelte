@@ -7,13 +7,14 @@
 
   let { items, empty }: { items: NodeInfo[]; empty: string } = $props();
   const scale = $derived(Math.max(1, items[0]?.size ?? 1));
-  let paths = $state<string[]>([]);
+  /** By id, so a new list never borrows the old one's paths while its own load. */
+  let paths = $state<Record<number, string>>({});
 
   $effect(() => {
     const ids = items.map((i) => i.id);
     let stale = false;
     attempt(() => api.paths(ids)).then((p) => {
-      if (!stale) paths = p ?? [];
+      if (!stale && p) paths = Object.fromEntries(p.map((path, i) => [ids[i], path]));
     });
     return () => (stale = true);
   });
@@ -32,7 +33,7 @@
 </script>
 
 <div class="list" role="list">
-  {#each items as n, i (n.id)}
+  {#each items as n (n.id)}
     <div class="item" role="listitem" oncontextmenu={(e) => menu(e, n)}>
       <span
         class="sw"
@@ -42,7 +43,7 @@
       ></span>
       <div class="main">
         <div class="name">{n.name}</div>
-        <div class="where" title={paths[i]}>{truncMiddle(parentOf(paths[i]), 90)}</div>
+        <div class="where" title={paths[n.id]}>{truncMiddle(parentOf(paths[n.id]), 90)}</div>
       </div>
       <div class="meter" aria-hidden="true">
         <span class:hatch={n.inHidden} style:width="{Math.max(0.5, (n.size / scale) * 100)}%"></span>

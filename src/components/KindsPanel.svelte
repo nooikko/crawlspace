@@ -1,19 +1,26 @@
 <script lang="ts">
   import { app, attempt } from "../lib/state.svelte";
   import { api, type Breakdown } from "../lib/api";
-  import { bytes, count, percent } from "../lib/format";
+  import { bytes, count, percent, plural } from "../lib/format";
   import { KINDS } from "../lib/kinds";
+  import LoadState from "./LoadState.svelte";
 
   let data = $state<Breakdown | null>(null);
+  let failed = $state(false);
+  let tries = $state(0);
   let showAll = $state(false);
 
   $effect(() => {
     const id = app.focus?.id;
     app.version;
+    tries;
     if (id === undefined) return;
     let stale = false;
+    failed = false;
     attempt(() => api.breakdown(id)).then((b) => {
-      if (!stale && b) data = b;
+      if (stale) return;
+      if (b) data = b;
+      else failed = true;
     });
     return () => (stale = true);
   });
@@ -28,7 +35,9 @@
 </script>
 
 <aside class="kinds">
-  {#if data}
+  {#if failed || !data}
+    <LoadState {failed} retry={() => tries++} />
+  {:else}
     <div class="buried">
       <div class="bhead">
         <span>Hidden from Finder</span>
@@ -41,45 +50,47 @@
       <button class="link" onclick={() => (app.view = "hidden")}>See hidden items</button>
     </div>
 
-    <div class="sec">
-      <h3>By kind</h3>
-      {#each data.kinds as k}
-        <button
-          class="krow"
-          class:on={app.highlight.kind === k.kind && app.highlight.ext === null}
-          onclick={() => toggleKind(k.kind)}
-          aria-pressed={app.highlight.kind === k.kind && app.highlight.ext === null}
-        >
-          <span class="sw" style:background={KINDS[k.kind].color}></span>
-          <span class="kname">{k.name}</span>
-          <span class="num">{bytes(k.bytes)}</span>
-          <span class="num dim">{percent(k.bytes, data.totalBytes)}</span>
-        </button>
-      {/each}
-    </div>
+    {#if data.exts.length}
+      <div class="sec">
+        <h3>By kind</h3>
+        {#each data.kinds as k}
+          <button
+            class="krow"
+            class:on={app.highlight.kind === k.kind && app.highlight.ext === null}
+            onclick={() => toggleKind(k.kind)}
+            aria-pressed={app.highlight.kind === k.kind && app.highlight.ext === null}
+          >
+            <span class="sw" style:background={KINDS[k.kind].color}></span>
+            <span class="kname">{k.name}</span>
+            <span class="num">{bytes(k.bytes)}</span>
+            <span class="num dim">{percent(k.bytes, data.totalBytes)}</span>
+          </button>
+        {/each}
+      </div>
 
-    <div class="sec">
-      <h3>By extension</h3>
-      {#each exts as e}
-        <button
-          class="krow"
-          class:on={app.highlight.ext === e.ext}
-          onclick={() => toggleExt(e.ext)}
-          aria-pressed={app.highlight.ext === e.ext}
-          title="{count(e.count)} files"
-        >
-          <span class="sw" style:background={KINDS[e.kind].color}></span>
-          <span class="kname">{e.ext ? `.${e.ext}` : "No extension"}</span>
-          <span class="num">{bytes(e.bytes)}</span>
-          <span class="num dim">{count(e.count)}</span>
-        </button>
-      {/each}
-      {#if data.exts.length > 40}
-        <button class="link more" onclick={() => (showAll = !showAll)}>
-          {showAll ? "Show fewer" : `Show all ${data.exts.length}`}
-        </button>
-      {/if}
-    </div>
+      <div class="sec">
+        <h3>By extension</h3>
+        {#each exts as e}
+          <button
+            class="krow"
+            class:on={app.highlight.ext === e.ext}
+            onclick={() => toggleExt(e.ext)}
+            aria-pressed={app.highlight.ext === e.ext}
+            title={plural(e.count, "file")}
+          >
+            <span class="sw" style:background={KINDS[e.kind].color}></span>
+            <span class="kname">{e.ext ? `.${e.ext}` : "No extension"}</span>
+            <span class="num">{bytes(e.bytes)}</span>
+            <span class="num dim">{count(e.count)}</span>
+          </button>
+        {/each}
+        {#if data.exts.length > 40}
+          <button class="link more" onclick={() => (showAll = !showAll)}>
+            {showAll ? "Show fewer" : `Show all ${data.exts.length}`}
+          </button>
+        {/if}
+      </div>
+    {/if}
   {/if}
 </aside>
 

@@ -3,16 +3,26 @@
   import { api, type NodeInfo } from "../lib/api";
   import { bytes, count } from "../lib/format";
   import ItemList from "./ItemList.svelte";
+  import LoadState from "./LoadState.svelte";
   import ViewHeader from "./ViewHeader.svelte";
 
   const insight = $derived(app.insights.find((i) => i.key === app.insightKey));
-  let items = $state<NodeInfo[] | null>(null);
+  let loaded = $state<{ key: string; items: NodeInfo[] } | null>(null);
+  // Not the previous list under this one's title.
+  const items = $derived(loaded && loaded.key === insight?.key ? loaded.items : null);
+  let failed = $state(false);
+  let tries = $state(0);
 
   $effect(() => {
-    const ids = insight?.nodes ?? [];
+    if (!insight) return;
+    const { key, nodes } = insight;
+    tries;
     let stale = false;
-    attempt(() => Promise.all(ids.map((id) => api.nodeInfo(id)))).then((r) => {
-      if (!stale && r) items = r;
+    failed = false;
+    attempt(() => Promise.all(nodes.map((id) => api.nodeInfo(id)))).then((r) => {
+      if (stale) return;
+      if (r) loaded = { key, items: r };
+      else failed = true;
     });
     return () => (stale = true);
   });
@@ -29,7 +39,11 @@
       {/if}
     </ViewHeader>
     <div class="scroll">
-      {#if items}<ItemList {items} empty="Nothing left here." />{/if}
+      {#if failed || !items}
+        <LoadState {failed} retry={() => tries++} />
+      {:else}
+        <ItemList {items} empty="Nothing left here." />
+      {/if}
     </div>
   {:else}
     <ViewHeader title="Nothing left here">Everything on this list is gone. Pick something else from the sidebar.</ViewHeader>

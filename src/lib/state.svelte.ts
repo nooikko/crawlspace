@@ -11,6 +11,8 @@ class AppState {
   phase = $state<"idle" | "scanning" | "ready">("idle");
   scanTarget = $state<string>("");
   progress = $state<Progress | null>(null);
+  /** The user asked to stop the scan, and it's winding down. */
+  stopping = $state(false);
   summary = $state<ScanSummary | null>(null);
   error = $state<string | null>(null);
   places = $state<Place[]>([]);
