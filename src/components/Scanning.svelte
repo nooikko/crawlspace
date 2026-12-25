@@ -75,22 +75,22 @@
   {/each}
 {/snippet}
 
-<section class="scan" aria-live="polite">
+<section class="scan">
   <div class="inner">
     <div class="head">
       <div>
-        <div class="target">Scanning {shortPath(app.scanTarget, app.home)}</div>
+        <div class="target" role="status">Scanning {shortPath(app.scanTarget, app.home)}</div>
         <div class="big">{bytes(p?.bytes ?? 0)}</div>
         <div class="stats">
-          <span><b>{count(p?.files ?? 0)}</b> files</span>
-          <span><b>{count(p?.dirs ?? 0)}</b> folders</span>
+          <span><b>{count(p?.files ?? 0)}</b> {p?.files === 1 ? "file" : "files"}</span>
+          <span><b>{count(p?.dirs ?? 0)}</b> {p?.dirs === 1 ? "folder" : "folders"}</span>
           <span><b>{duration(p?.elapsedMs ?? 0)}</b></span>
           {#if p && p.files > 0 && p.elapsedMs > 0}
             <span><b>{count(Math.round((p.files + p.dirs) / (p.elapsedMs / 1000)))}</b> items per second</span>
           {/if}
         </div>
       </div>
-      <button class="btn" onclick={cancelScan}>Stop scan</button>
+      <button class="btn" disabled={app.stopping} onclick={cancelScan}>{app.stopping ? "Stopping…" : "Stop scan"}</button>
     </div>
 
     <div class="meter" class:indeterminate={!expected} aria-hidden="true">
@@ -102,7 +102,7 @@
       <div class="live">
         <div class="lhead">
           <span>Biggest so far</span>
-          <span>{doneCount} of {top.length} folders finished</span>
+          <span>{doneCount} of {top.length} {top.length === 1 ? "folder" : "folders"} finished</span>
         </div>
         <div class="list">
           {@render rows(top, root?.bytes ?? 0)}

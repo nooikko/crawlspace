@@ -15,10 +15,17 @@
     };
     const up = () => {
       el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
+      el.removeEventListener("lostpointercapture", up);
     };
     el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
+    // Also fires when the drag is interrupted, unlike pointerup.
+    el.addEventListener("lostpointercapture", up);
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    split = Math.min(0.8, Math.max(0.18, split + (e.key === "ArrowUp" ? -0.04 : 0.04)));
   }
 </script>
 
@@ -27,8 +34,19 @@
     <TreeTable />
     <KindsPanel />
   </div>
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="splitter" onpointerdown={drag} role="separator" aria-orientation="horizontal"></div>
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div
+    class="splitter"
+    onpointerdown={drag}
+    onkeydown={onKey}
+    role="separator"
+    tabindex="0"
+    aria-orientation="horizontal"
+    aria-label="Resize the treemap"
+    aria-valuenow={Math.round(split * 100)}
+    aria-valuemin={18}
+    aria-valuemax={80}
+  ></div>
   <Treemap />
 </div>
 

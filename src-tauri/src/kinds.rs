@@ -25,15 +25,15 @@ pub const KIND_NAMES: [&str; 9] = [
 pub fn classify(ext: &str) -> u8 {
     match ext {
         "mov" | "mp4" | "m4v" | "mkv" | "avi" | "webm" | "mts" | "m2ts" | "wmv" | "flv" | "mpg"
-        | "mpeg" | "3gp" | "braw" | "r3d" | "prores" | "insv" => KIND_VIDEO,
+        | "mpeg" | "vob" | "ogv" | "3gp" | "braw" | "r3d" | "prores" | "insv" => KIND_VIDEO,
         "jpg" | "jpeg" | "png" | "gif" | "heic" | "heif" | "tif" | "tiff" | "webp" | "bmp"
-        | "cr2" | "cr3" | "nef" | "arw" | "dng" | "raf" | "orf" | "psd" | "svg"
+        | "cr2" | "cr3" | "nef" | "arw" | "dng" | "raf" | "orf" | "rw2" | "tga" | "psb" | "psd" | "svg"
         | "ico" | "icns" | "avif" | "jxl" | "exr" | "hdr" | "kra" | "xcf" | "afphoto" => {
             KIND_IMAGE
         }
-        "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "flac" | "ogg" | "opus" | "caf"
+        "mp3" | "m4a" | "m4b" | "m4p" | "aac" | "wav" | "aif" | "aiff" | "flac" | "ogg" | "opus" | "caf"
         | "alac" | "wma" | "mid" | "midi" | "logicx" | "band" | "aup3" => KIND_AUDIO,
-        "zip" | "raw" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "tar" | "dmg" | "iso"
+        "zip" | "raw" | "gz" | "tgz" | "txz" | "tbz2" | "cab" | "vhd" | "vhdx" | "ova" | "bz2" | "xz" | "zst" | "7z" | "rar" | "tar" | "dmg" | "iso"
         | "img" | "pkg" | "mpkg" | "sparseimage" | "sparsebundle" | "xip" | "lz4" | "lzma"
         | "jar" | "war" | "whl" | "gem" | "crate" | "ipsw" | "vdi" | "vmdk" | "qcow2" | "raw2"
         | "asar" | "apk" | "ipa" | "xar" | "cpio" | "deb" | "rpm" | "bundle" => KIND_ARCHIVE,
@@ -64,6 +64,8 @@ pub fn classify(ext: &str) -> u8 {
 }
 
 /// Directory names that are treated as opaque bundles (".app", ".framework", ...).
+/// Everything inside counts as "Apps & libraries", so bundles that hold the
+/// user's own files (photo libraries, video projects, ...) don't belong here.
 pub fn is_package_dir(name: &str) -> bool {
     let Some(dot) = name.rfind('.') else { return false };
     if dot == 0 {
@@ -71,10 +73,8 @@ pub fn is_package_dir(name: &str) -> bool {
     }
     matches!(
         &name[dot + 1..],
-        "app" | "framework" | "bundle" | "plugin" | "kext" | "appex" | "xpc" | "photoslibrary"
-            | "photolibrary" | "musiclibrary" | "tvlibrary" | "fcpbundle" | "imovielibrary"
-            | "logicx" | "xcarchive" | "sparsebundle" | "dSYM" | "playground" | "xcodeproj"
-            | "xcworkspace" | "pkg" | "mlmodelc" | "saver" | "prefPane" | "qlgenerator"
+        "app" | "framework" | "bundle" | "plugin" | "kext" | "appex" | "xpc" | "xcarchive"
+            | "dSYM" | "pkg" | "mlmodelc" | "saver" | "prefPane" | "qlgenerator"
     )
 }
 
@@ -92,4 +92,17 @@ pub fn extension(name: &str, buf: &mut [u8; 16]) -> Option<usize> {
         buf[i] = b.to_ascii_lowercase();
     }
     Some(ext.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_libraries_are_not_apps() {
+        assert!(is_package_dir("Safari.app"));
+        for own in ["Photos Library.photoslibrary", "Trip.fcpbundle", "iMovie Library.imovielibrary", "Song.logicx", "Backup.sparsebundle"] {
+            assert!(!is_package_dir(own), "{own}");
+        }
+    }
 }

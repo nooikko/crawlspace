@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 
-use crate::scanner::{Fd, VDIR, bulk_entries, open_dir, rd_i32, rd_i64, rd_u32};
+use crate::scanner::{DIR_MNTSTATUS_MNTPT, Fd, VDIR, bulk_entries, no_downloads, open_dir, rd_i32, rd_i64, rd_u32};
 
 const BUF: usize = 64 * 1024;
 
@@ -53,6 +53,7 @@ pub fn build_pool() -> rayon::ThreadPool {
         .num_threads(4)
         .stack_size(16 * 1024 * 1024)
         .thread_name(|i| format!("crawlspace-reclaim-{i}"))
+        .start_handler(|_| no_downloads())
         .build()
         .expect("reclaim pool")
 }
@@ -118,6 +119,7 @@ fn attrs() -> libc::attrlist {
         | libc::ATTR_CMN_DEVID
         | libc::ATTR_CMN_OBJTYPE
         | libc::ATTR_CMN_FILEID;
+    al.dirattr = libc::ATTR_DIR_MOUNTSTATUS;
     al.fileattr = libc::ATTR_FILE_LINKCOUNT | libc::ATTR_FILE_ALLOCSIZE;
     al.forkattr = CMNEXT_PRIVATESIZE | CMNEXT_CLONEID | CMNEXT_CLONE_REFCNT;
     al
@@ -186,7 +188,7 @@ impl Walk<'_> {
 
     fn entry(&self, e: &[u8], parent_dev: i32, shared: &mut Vec<Shared>, dirs: &mut Vec<Vec<u8>>) {
         let mut p = 4usize;
-        let (common, fileattr, ext) = (rd_u32(e, p), rd_u32(e, p + 12), rd_u32(e, p + 16));
+        let (common, dirattr, fileattr, ext) = (rd_u32(e, p), rd_u32(e, p + 8), rd_u32(e, p + 12), rd_u32(e, p + 16));
         p += std::mem::size_of::<libc::attribute_set_t>();
         let mut name: &[u8] = b"";
         if common & libc::ATTR_CMN_NAME != 0 {
@@ -210,8 +212,10 @@ impl Walk<'_> {
             p += 8;
         }
         if objtype == VDIR {
-            // Another volume mounted in here isn't part of what gets deleted.
-            if dev == parent_dev {
+            // Another volume mounted in here isn't part of what gets deleted. Its
+            // mount point still gives the device of the folder underneath.
+            let mount = dirattr & libc::ATTR_DIR_MOUNTSTATUS != 0 && rd_u32(e, p) & DIR_MNTSTATUS_MNTPT != 0;
+            if dev == parent_dev && !mount {
                 dirs.push(name.to_vec());
             }
             return;

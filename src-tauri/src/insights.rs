@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use serde::Serialize;
 
 use crate::scanner::F_DIR;
-use crate::tree::Tree;
+use crate::tree::{A_IN_PACKAGE, Tree};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,20 +40,20 @@ struct Known {
 
 const KNOWN: &[Known] = &[
     Known { key: "derived", title: "Xcode DerivedData", group: "Developer", path: "~/Library/Developer/Xcode/DerivedData", note: "Build intermediates. Xcode rebuilds them on demand." },
-    Known { key: "simulators", title: "iOS Simulators", group: "Developer", path: "~/Library/Developer/CoreSimulator", note: "Simulator devices and runtimes. Remove old ones from Xcode > Settings > Platforms." },
+    Known { key: "simulators", title: "iOS Simulators", group: "Developer", path: "~/Library/Developer/CoreSimulator", note: "Simulator devices and the apps and data on them. `xcrun simctl delete unavailable` removes ones Xcode can no longer run." },
     Known { key: "devicesupport", title: "iOS DeviceSupport", group: "Developer", path: "~/Library/Developer/Xcode/iOS DeviceSupport", note: "Debug symbols for every iOS version you've plugged in. Old versions are safe to delete." },
     Known { key: "archives", title: "Xcode Archives", group: "Developer", path: "~/Library/Developer/Xcode/Archives", note: "Shipped builds. Keep the ones you may need to symbolicate." },
-    Known { key: "docker", title: "Docker disk image", group: "Developer", path: "~/Library/Containers/com.docker.docker", note: "The Linux VM disk. Prune with `docker system prune`." },
-    Known { key: "orbstack", title: "OrbStack data", group: "Developer", path: "~/.orbstack", note: "Containers and machine images." },
+    Known { key: "docker", title: "Docker disk image", group: "Developer", path: "~/Library/Containers/com.docker.docker", note: "The Linux VM disk: images, containers and volumes. Prune with `docker system prune` instead of deleting it." },
+    Known { key: "orbstack", title: "OrbStack data", group: "Developer", path: "~/Library/Group Containers/HUAQ24HBR6.dev.orbstack", note: "All your containers, images, volumes and machines." },
     Known { key: "npm", title: "npm cache", group: "Developer", path: "~/.npm", note: "Safe to clear with `npm cache clean --force`." },
-    Known { key: "pnpm", title: "pnpm store", group: "Developer", path: "~/Library/pnpm", note: "Prune with `pnpm store prune`." },
+    Known { key: "pnpm", title: "pnpm store", group: "Developer", path: "~/Library/pnpm/store", note: "Prune with `pnpm store prune`." },
     Known { key: "yarn", title: "Yarn cache", group: "Developer", path: "~/Library/Caches/Yarn", note: "Safe to clear with `yarn cache clean`." },
     Known { key: "cargo", title: "Cargo registry", group: "Developer", path: "~/.cargo/registry", note: "Downloaded crates. Re-fetched when needed." },
     Known { key: "rustup", title: "Rust toolchains", group: "Developer", path: "~/.rustup", note: "Remove unused toolchains with `rustup toolchain uninstall`." },
-    Known { key: "gradle", title: "Gradle caches", group: "Developer", path: "~/.gradle", note: "Dependency and build caches." },
-    Known { key: "m2", title: "Maven repository", group: "Developer", path: "~/.m2", note: "Downloaded Java artifacts." },
+    Known { key: "gradle", title: "Gradle caches", group: "Developer", path: "~/.gradle/caches", note: "Dependency and build caches." },
+    Known { key: "m2", title: "Maven repository", group: "Developer", path: "~/.m2/repository", note: "Downloaded Java artifacts, plus any you installed locally." },
     Known { key: "gocache", title: "Go module cache", group: "Developer", path: "~/go/pkg", note: "Clear with `go clean -modcache`." },
-    Known { key: "ollama", title: "Ollama models", group: "Developer", path: "~/.ollama", note: "Local LLM weights. Remove with `ollama rm`." },
+    Known { key: "ollama", title: "Ollama models", group: "Developer", path: "~/.ollama/models", note: "Local LLM weights. Remove with `ollama rm`." },
     Known { key: "hf", title: "Hugging Face cache", group: "Developer", path: "~/.cache/huggingface", note: "Downloaded models and datasets." },
     Known { key: "dotcache", title: "~/.cache", group: "Caches", path: "~/.cache", note: "Command-line tool caches." },
     Known { key: "usercaches", title: "App caches", group: "Caches", path: "~/Library/Caches", note: "Apps recreate these. Quit an app before clearing its cache." },
@@ -81,8 +81,24 @@ struct Pattern {
     matches: fn(&Tree, u32, &str) -> bool,
 }
 
+/// Whether a package manager would put this `node_modules` back: it belongs to a
+/// project, not to globally installed tools or an editor extension.
+fn reinstallable(t: &Tree, id: u32) -> bool {
+    let project = t.nodes[id as usize].parent;
+    if project == u32::MAX || !t.children(project).any(|c| t.name(c) == "package.json") {
+        return false;
+    }
+    // ~/.vscode/extensions/<name>, and the same for editors based on it.
+    let up = t.nodes[project as usize].parent;
+    if up == u32::MAX || t.name(up) != "extensions" {
+        return true;
+    }
+    let editor = t.nodes[up as usize].parent;
+    editor == u32::MAX || !t.name(editor).starts_with('.')
+}
+
 const PATTERNS: &[Pattern] = &[
-    Pattern { key: "node_modules", title: "node_modules folders", note: "Reinstalled by your package manager. Delete ones in projects you no longer touch.", matches: |_, _, n| n == "node_modules" },
+    Pattern { key: "node_modules", title: "node_modules folders", note: "Reinstalled by your package manager. Delete ones in projects you no longer touch.", matches: |t, id, n| n == "node_modules" && reinstallable(t, id) },
     Pattern { key: "cargo_target", title: "Rust target folders", note: "Build output. `cargo clean` removes it.", matches: |t, id, n| n == "target" && t.children(id).any(|c| t.name(c) == "CACHEDIR.TAG" || t.name(c) == ".rustc_info.json") },
     Pattern { key: "venv", title: "Python virtualenvs", note: "Recreate from requirements when needed.", matches: |t, id, n| (n == ".venv" || n == "venv" || n == "env") && t.children(id).any(|c| t.name(c) == "pyvenv.cfg") },
     Pattern { key: "pycache", title: "__pycache__ folders", note: "Bytecode caches. Always safe to delete.", matches: |_, _, n| n == "__pycache__" },
@@ -149,6 +165,11 @@ pub fn insights(tree: &Tree) -> InsightReport {
             return false;
         }
         let name = tree.name(id);
+        // Deleting part of an app breaks it, and what's in the Trash is already
+        // on its way out.
+        if n.aux & A_IN_PACKAGE != 0 || name == ".Trash" {
+            return false;
+        }
         for (pi, p) in PATTERNS.iter().enumerate() {
             if (p.matches)(tree, id, name) {
                 hits[pi].push(id);
@@ -178,7 +199,7 @@ pub fn insights(tree: &Tree) -> InsightReport {
             path: String::new(),
         });
     }
-    out.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+    out.sort_unstable_by_key(|a| std::cmp::Reverse(a.size));
     let groups = members.into_iter().map(|(g, ids)| (g, union_size(tree, ids))).collect();
     InsightReport { items: out, groups }
 }
@@ -229,14 +250,13 @@ struct AppIndex {
 
 fn read_apps(home: &str) -> AppIndex {
     let mut idx = AppIndex { by_bundle: FxHashMap::default(), by_name: FxHashMap::default() };
-    let dirs = ["/Applications".to_string(), "/Applications/Utilities".to_string(), format!("{home}/Applications")];
-    for d in dirs {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("app") {
-                continue;
-            }
+    let is_app = |p: &std::path::Path| p.extension().and_then(|x| x.to_str()) == Some("app");
+    let list = |d: &std::path::Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    for d in ["/Applications".to_string(), format!("{home}/Applications")] {
+        // Some vendors put their apps in a folder of their own.
+        let (mut apps, others): (Vec<_>, Vec<_>) = list(d.as_ref()).into_iter().partition(|p| is_app(p));
+        apps.extend(others.iter().flat_map(|p| list(p)).filter(|p| is_app(p)));
+        for p in apps {
             let Ok(v) = plist::Value::from_file(p.join("Contents/Info.plist")) else { continue };
             let Some(dict) = v.as_dictionary() else { continue };
             let Some(bid) = dict.get("CFBundleIdentifier").and_then(|x| x.as_string()) else { continue };
@@ -267,6 +287,8 @@ fn resolve(raw: &str, idx: &AppIndex) -> (String, Option<String>) {
         Some((pre, rest)) if pre.len() == 10 && pre.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) => rest,
         _ => s,
     };
+    // The team ID can come first: "J6S6Q257EK.group.ch.protonvpn.mac".
+    let s = s.strip_prefix("group.").unwrap_or(s);
     if looks_like_bundle_id(s) || s.matches('.').count() == 1 {
         let lower = s.to_lowercase();
         // Try the id and progressively shorter prefixes (helpers, extensions).
@@ -344,12 +366,125 @@ pub fn app_footprints(tree: &Tree) -> Option<Vec<AppFootprint>> {
         .into_values()
         .map(|mut a| {
             a.total = a.app_size + a.data_size;
-            a.parts.sort_unstable_by(|x, y| y.size.cmp(&x.size));
+            a.parts.sort_unstable_by_key(|x| std::cmp::Reverse(x.size));
             a
         })
         .filter(|a| a.total > 0)
         .collect();
-    v.sort_unstable_by(|a, b| b.total.cmp(&a.total));
+    v.sort_unstable_by_key(|a| std::cmp::Reverse(a.total));
     v.truncate(400);
     Some(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scanner::{ScanCtx, build_pool, scan_root};
+
+    /// Scan a temp folder holding `files`, then pretend it was at `at`.
+    fn tree(name: &str, files: &[&str], at: &str) -> Tree {
+        let root = std::env::temp_dir().join(format!("crawlspace-ins-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for f in files {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![7u8; 20_000]).unwrap();
+        }
+        let p = root.to_str().unwrap();
+        let ctx = ScanCtx::new(p);
+        let t = Tree::build(build_pool().install(|| scan_root(&ctx, p)), at.to_string());
+        let _ = std::fs::remove_dir_all(&root);
+        t
+    }
+
+    fn found(t: &Tree, key: &str) -> Vec<String> {
+        let items = insights(t).items;
+        let mut v: Vec<String> = items.iter().filter(|i| i.key == key).flat_map(|i| &i.nodes).map(|&n| t.path(n)).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn patterns_skip_folders_nothing_would_rebuild() {
+        let t = tree(
+            "patterns",
+            &[
+                "proj/package.json",
+                "proj/node_modules/a/index.js",
+                "proj/__pycache__/a.pyc",
+                "Foo.app/Contents/Resources/app/package.json",
+                "Foo.app/Contents/Resources/app/node_modules/a/index.js",
+                "Foo.app/Contents/Resources/__pycache__/a.pyc",
+                "lib/node_modules/npm/index.js",
+                ".vscode/extensions/x/package.json",
+                ".vscode/extensions/x/node_modules/a/index.js",
+                ".Trash/old/package.json",
+                ".Trash/old/node_modules/a/index.js",
+            ],
+            "/r",
+        );
+        assert_eq!(found(&t, "node_modules"), ["/r/proj/node_modules"]);
+        assert_eq!(found(&t, "pycache"), ["/r/proj/__pycache__"]);
+    }
+
+    /// These folders also hold credentials and settings.
+    #[test]
+    fn caches_leave_credentials_out() {
+        let home = home();
+        let t = tree(
+            "creds",
+            &[
+                ".gradle/gradle.properties",
+                ".gradle/caches/a.jar",
+                ".m2/settings.xml",
+                ".m2/repository/a.jar",
+                ".ollama/id_ed25519",
+                ".ollama/models/blob",
+            ],
+            &home,
+        );
+        assert_eq!(found(&t, "gradle"), [format!("{home}/.gradle/caches")]);
+        assert_eq!(found(&t, "m2"), [format!("{home}/.m2/repository")]);
+        assert_eq!(found(&t, "ollama"), [format!("{home}/.ollama/models")]);
+    }
+
+    #[test]
+    fn library_entries_match_their_own_app() {
+        let mut idx = AppIndex { by_bundle: FxHashMap::default(), by_name: FxHashMap::default() };
+        for (name, bid) in [("Foo", "com.foo.bar"), ("VPN", "ch.vpn.mac")] {
+            idx.by_bundle.insert(bid.into(), (name.into(), String::new(), bid.into()));
+        }
+        let app = |raw: &str| resolve(raw, &idx).0;
+        assert_eq!(app("com.foo.bar.helper.plist"), "Foo");
+        assert_eq!(app("com.foo.barbaz"), "com.foo.barbaz");
+        assert_eq!(app("com.foo"), "com.foo");
+        assert_eq!(app("group.ch.vpn.mac"), "VPN");
+        assert_eq!(app("J6S6Q257EK.ch.vpn.mac"), "VPN");
+        assert_eq!(app("group.J6S6Q257EK.ch.vpn.mac"), "VPN");
+        assert_eq!(app("J6S6Q257EK.group.ch.vpn.mac"), "VPN");
+    }
+
+    #[test]
+    fn finds_apps_in_vendor_folders_and_survives_bad_plists() {
+        let home = std::env::temp_dir().join(format!("crawlspace-ins-apps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let plist = |app: &str, text: &str| {
+            let d = home.join("Applications").join(app).join("Contents");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("Info.plist"), text).unwrap();
+        };
+        let id = |v: &str| format!("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key>{v}</dict></plist>");
+        plist("Vendor 2026/Paint.app", &id("<string>test.crawlspace.Paint</string>"));
+        plist("Number.app", &id("<integer>3</integer>"));
+        plist("Array.app", "<plist version=\"1.0\"><array/></plist>");
+        plist("Cut.app", "<plist version=\"1.0\"><dict><key>CFB");
+        plist("Empty.app", "");
+        plist("Binary.app", "bplist00\u{1}\u{2}");
+        let idx = read_apps(home.to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(idx.by_bundle.get("test.crawlspace.paint").map(|a| a.0.as_str()), Some("Paint"));
+        for bad in ["number", "array", "cut", "empty", "binary"] {
+            assert!(!idx.by_name.contains_key(bad));
+        }
+    }
 }

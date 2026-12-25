@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question
+    url: https://github.com/nooikko/crawlspace/discussions
+    about: Ask how something works.
+  - name: Security problem
+    url: https://github.com/nooikko/crawlspace/security/advisories/new
+    about: Report it privately. Please don't open a public issue.

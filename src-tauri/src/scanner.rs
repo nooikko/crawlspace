@@ -1,8 +1,8 @@
-//! Parallel filesystem walker built on `getattrlistbulk(2)`.
+//! Walks a folder and everything under it, and adds up the space it takes.
 //!
-//! One syscall returns a whole batch of directory entries *with* their
-//! attributes (type, flags, allocated size, inode, ...), so we never pay for a
-//! per-file `lstat`. Directories fan out over a rayon work-stealing pool.
+//! Each folder is read in bulk, attributes included, because asking about files
+//! one at a time is what makes `du` slow. Subfolders are scanned in parallel and
+//! keep their own totals, which are summed on the way back up.
 
 use std::ffi::CString;
 use std::sync::Arc;
@@ -27,6 +27,7 @@ pub const F_DELETED: u8 = 128;
 const UF_HIDDEN: u32 = 0x8000;
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
 const SF_DATALESS: u32 = 0x4000_0000;
+pub(crate) const DIR_MNTSTATUS_MNTPT: u32 = 1;
 const VREG: u32 = 1;
 pub(crate) const VDIR: u32 = 2;
 
@@ -116,13 +117,15 @@ pub struct ScanCtx {
     pub started: Instant,
     allowed_devs: Vec<i32>,
     skip_paths: Vec<Vec<u8>>,
+    mounts: Vec<Mount>,
     inodes: DashSet<(i32, u64)>,
     live: Mutex<Vec<Arc<LiveNode>>>,
 }
 
 impl ScanCtx {
     pub fn new(root: &str) -> Self {
-        let (allowed_devs, skip_paths) = mount_policy(root);
+        let mounts = mounts();
+        let (allowed_devs, skip_paths) = mount_policy(root, &mounts);
         ScanCtx {
             files: AtomicU64::new(0),
             dirs: AtomicU64::new(0),
@@ -135,9 +138,19 @@ impl ScanCtx {
             started: Instant::now(),
             allowed_devs,
             skip_paths,
+            mounts,
             inodes: DashSet::new(),
             live: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The volume mounted at `path`. Looked up by name where possible: touching a
+    /// network mount can hang if its server is gone.
+    fn mounted_dev(&self, path: &[u8]) -> Option<i32> {
+        // Mounts are listed by their firmlinked path ("/Volumes/X").
+        let short = path.strip_prefix(b"/System/Volumes/Data").unwrap_or(path);
+        let known = self.mounts.iter().rev().find(|m| m.on == path || m.on == short);
+        known.map(|m| m.dev).or_else(|| stat_dev_mtime(path).map(|x| x.0))
     }
 
     fn note_denied(&self, path: &[u8]) {
@@ -187,7 +200,7 @@ impl ScanCtx {
         while let Some(pid) = frontier.pop() {
             let Some(list) = kids.get(&pid) else { continue };
             let mut list: Vec<LiveItem> = list.iter().map(|&i| item(&nodes[i])).collect();
-            list.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes));
+            list.sort_unstable_by_key(|a| std::cmp::Reverse(a.bytes));
             let keep = match list.first().map(|x| x.depth) {
                 Some(1) => 60,
                 Some(2) => 20,
@@ -222,8 +235,23 @@ pub fn build_pool() -> rayon::ThreadPool {
         .num_threads(threads)
         .stack_size(16 * 1024 * 1024)
         .thread_name(|i| format!("crawlspace-scan-{i}"))
+        .start_handler(|_| no_downloads())
         .build()
         .expect("scan pool")
+}
+
+/// Listing an iCloud folder that isn't on this Mac makes macOS fetch it. With
+/// this set, the calling thread gets EDEADLK instead.
+pub(crate) fn no_downloads() {
+    unsafe { setiopolicy_np(IOPOL_DATALESS, IOPOL_SCOPE_THREAD, IOPOL_DATALESS_OFF) };
+}
+
+// From <sys/resource.h>.
+const IOPOL_DATALESS: libc::c_int = 3;
+const IOPOL_SCOPE_THREAD: libc::c_int = 1;
+const IOPOL_DATALESS_OFF: libc::c_int = 1;
+unsafe extern "C" {
+    fn setiopolicy_np(iotype: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
 }
 
 /// Scan `root` recursively. Must be called from inside the scan pool.
@@ -293,6 +321,8 @@ struct PendingDir {
     flags: u8,
     mtime: u32,
     dev: i32,
+    /// Another volume is mounted here. `dev` is still the one underneath.
+    mount: bool,
 }
 
 thread_local! {
@@ -367,6 +397,10 @@ fn scan_dir(
         Err(libc::ENOTSUP) | Err(libc::EINVAL) => {
             list_fallback(ctx, &path, dev, &mut out, &mut pending);
         }
+        // Not on this Mac, so it takes no space.
+        Err(libc::EDEADLK) => out.flags |= F_CLOUD,
+        // Deleted since its parent was listed.
+        Err(libc::ENOENT) if at.is_some() => {}
         Err(_) => {
             out.flags |= F_DENIED;
             ctx.note_denied(&path);
@@ -451,19 +485,25 @@ fn descend(
     }
     child.extend_from_slice(name);
 
-    let skip = p.flags & F_SKIPPED != 0 || ctx.skip_paths.contains(&child);
+    let mut skip = p.flags & F_SKIPPED != 0 || ctx.skip_paths.contains(&child);
+    let mut dev = p.dev;
+    if p.mount && !skip {
+        match ctx.mounted_dev(&child) {
+            Some(d) if ctx.allowed_devs.contains(&d) => dev = d,
+            _ => skip = true,
+        }
+    }
     let mut d = if skip {
-        let mut d = DirScan::default();
-        d.node_count = 1;
+        let mut d = DirScan { node_count: 1, ..Default::default() };
         d.flags |= F_SKIPPED;
         d
     } else if depth < LIVE_DEPTH {
         let l = ctx.new_live(String::from_utf8_lossy(name).into_owned(), Some(live.clone()), depth + 1);
-        let d = scan_dir(ctx, child, parent_fd.map(|f| (f, name)), p.dev, &l, depth + 1);
+        let d = scan_dir(ctx, child, parent_fd.map(|f| (f, name)), dev, &l, depth + 1);
         l.done.store(true, Ordering::Relaxed);
         d
     } else {
-        scan_dir(ctx, child, parent_fd.map(|f| (f, name)), p.dev, live, depth + 1)
+        scan_dir(ctx, child, parent_fd.map(|f| (f, name)), dev, live, depth + 1)
     };
     d.name_off = p.name_off;
     d.name_len = p.name_len;
@@ -518,6 +558,7 @@ fn list_bulk(
         | libc::ATTR_CMN_MODTIME
         | libc::ATTR_CMN_FLAGS
         | libc::ATTR_CMN_FILEID;
+    al.dirattr = libc::ATTR_DIR_MOUNTSTATUS;
     al.fileattr = libc::ATTR_FILE_LINKCOUNT | libc::ATTR_FILE_ALLOCSIZE | libc::ATTR_FILE_DATALENGTH;
     bulk_entries(fd, &mut al, 0, buf, |e| parse_entry(ctx, e, dev, out, pending))
 }
@@ -568,6 +609,7 @@ fn parse_entry(
 ) {
     let mut p = 4usize;
     let common = rd_u32(e, p);
+    let dirattr = rd_u32(e, p + 8);
     let fileattr = rd_u32(e, p + 12);
     p += std::mem::size_of::<libc::attribute_set_t>();
 
@@ -626,8 +668,9 @@ fn parse_entry(
             && crate::kinds::is_package_dir(s) {
                 flags |= F_PACKAGE;
             }
+        let mount = dirattr & libc::ATTR_DIR_MOUNTSTATUS != 0 && rd_u32(e, p) & DIR_MNTSTATUS_MNTPT != 0;
         let (name_off, name_len) = push_name(&mut out.names, name);
-        pending.push(PendingDir { name_off, name_len, flags, mtime, dev });
+        pending.push(PendingDir { name_off, name_len, flags, mtime, dev, mount });
         return;
     }
 
@@ -691,7 +734,7 @@ fn list_fallback(
                 flags |= F_PACKAGE;
             }
             let (name_off, name_len) = push_name(&mut out.names, name);
-            pending.push(PendingDir { name_off, name_len, flags, mtime, dev: d });
+            pending.push(PendingDir { name_off, name_len, flags, mtime, dev: d, mount: false });
         } else {
             let alloc = md.blocks() * 512;
             if md.is_file() && md.nlink() > 1 {
@@ -714,20 +757,19 @@ fn errno() -> i32 {
 /// crossing into any volume of the same container, skip external mounts, and
 /// skip `/System/Volumes/Data` when scanning `/` because firmlinks already
 /// expose its contents (otherwise everything would be counted twice).
-fn mount_policy(root: &str) -> (Vec<i32>, Vec<Vec<u8>>) {
+fn mount_policy(root: &str, mounts: &[Mount]) -> (Vec<i32>, Vec<Vec<u8>>) {
     let mut allowed = Vec::new();
     let mut skip = Vec::new();
     let root_dev = stat_dev_mtime(root.as_bytes()).map(|x| x.0).unwrap_or(0);
     allowed.push(root_dev);
 
-    let mounts = mounts();
     let root_container = mounts
         .iter()
         .find(|m| m.dev == root_dev)
         .filter(|m| m.fstype == "apfs")
         .map(|m| container_of(&m.from));
     if let Some(container) = root_container {
-        for m in &mounts {
+        for m in mounts {
             if m.fstype == "apfs" && container_of(&m.from) == container && !allowed.contains(&m.dev) {
                 allowed.push(m.dev);
             }
@@ -742,6 +784,7 @@ fn mount_policy(root: &str) -> (Vec<i32>, Vec<Vec<u8>>) {
 }
 
 struct Mount {
+    on: Vec<u8>,
     dev: i32,
     from: String,
     fstype: String,
@@ -759,10 +802,11 @@ fn mounts() -> Vec<Mount> {
             let cstr = |a: &[libc::c_char]| {
                 std::ffi::CStr::from_ptr(a.as_ptr()).to_string_lossy().into_owned()
             };
-            let on = cstr(&s.f_mntonname);
-            if let Some((dev, _)) = stat_dev_mtime(on.as_bytes()) {
-                out.push(Mount { dev, from: cstr(&s.f_mntfromname), fstype: cstr(&s.f_fstypename) });
-            }
+            let on = std::ffi::CStr::from_ptr(s.f_mntonname.as_ptr()).to_bytes().to_vec();
+            // The first half of f_fsid is the st_dev. An lstat would hang on a
+            // network mount whose server is gone.
+            let dev = (&raw const s.f_fsid).cast::<i32>().read();
+            out.push(Mount { on, dev, from: cstr(&s.f_mntfromname), fstype: cstr(&s.f_fstypename) });
         }
     }
     out
@@ -777,4 +821,48 @@ fn container_of(from: &str) -> String {
         .take_while(|c| c.is_ascii_digit())
         .collect();
     format!("disk{digits}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" {
+        fn getiopolicy_np(iotype: libc::c_int, scope: libc::c_int) -> libc::c_int;
+    }
+
+    #[test]
+    fn scan_threads_never_download() {
+        let policies = build_pool().broadcast(|_| unsafe { getiopolicy_np(IOPOL_DATALESS, IOPOL_SCOPE_THREAD) });
+        assert!(policies.iter().all(|&p| p == IOPOL_DATALESS_OFF));
+    }
+
+    /// Listing "/" reports the covered folder's device for a mount point, so
+    /// /dev stands in for an external drive: always mounted, never on the disk.
+    #[test]
+    fn mount_points_are_recognised() {
+        let ctx = ScanCtx::new("/");
+        let fd = open_dir(b"/", None).ok().unwrap();
+        let (mut out, mut pending) = (DirScan::default(), Vec::new());
+        list_bulk(&ctx, &fd, ctx.allowed_devs[0], &mut vec![0u8; BULK_BUF], &mut out, &mut pending).unwrap();
+        let find = |n: &[u8]| {
+            pending.iter().find(|p| &out.names[p.name_off as usize..][..p.name_len as usize] == n).unwrap()
+        };
+        assert!(find(b"dev").mount && !find(b"usr").mount);
+        let dev = |p: &str| ctx.mounted_dev(p.as_bytes()).unwrap();
+        assert_eq!(dev("/dev"), stat_dev_mtime(b"/dev").unwrap().0);
+        assert!(!ctx.allowed_devs.contains(&dev("/dev")));
+        assert!(ctx.allowed_devs.contains(&dev("/System/Volumes/Data")));
+    }
+
+    #[test]
+    fn a_folder_deleted_mid_scan_is_not_denied() {
+        let root = std::env::temp_dir();
+        let ctx = ScanCtx::new(root.to_str().unwrap());
+        let fd = open_dir(root.to_str().unwrap().as_bytes(), None).ok().unwrap();
+        let live = ctx.new_live(String::new(), None, 0);
+        let gone: &[u8] = b"crawlspace-test-already-gone";
+        let d = scan_dir(&ctx, gone.to_vec(), Some((&fd, gone)), 0, &live, 1);
+        assert_eq!((d.flags & F_DENIED, ctx.denied.load(Ordering::Relaxed)), (0, 0));
+    }
 }

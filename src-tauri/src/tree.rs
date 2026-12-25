@@ -256,7 +256,7 @@ impl Tree {
                 count: *c,
             })
             .collect();
-        exts.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes));
+        exts.sort_unstable_by_key(|a| std::cmp::Reverse(a.bytes));
         exts.truncate(300);
         let mut kinds_out: Vec<KindStat> = by_kind
             .iter()
@@ -264,7 +264,7 @@ impl Tree {
             .filter(|(_, (b, _))| *b > 0)
             .map(|(i, (b, c))| KindStat { kind: i as u8, name: kinds::KIND_NAMES[i], bytes: *b, count: *c })
             .collect();
-        kinds_out.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes));
+        kinds_out.sort_unstable_by_key(|a| std::cmp::Reverse(a.bytes));
         Breakdown { exts, kinds: kinds_out, hidden_bytes, total_bytes: self.nodes[id as usize].size }
     }
 
@@ -284,7 +284,7 @@ impl Tree {
             true
         });
         let mut v: Vec<(u64, u32)> = heap.into_iter().map(|r| r.0).collect();
-        v.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        v.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
         v.into_iter().map(|x| x.1).collect()
     }
 
@@ -442,7 +442,7 @@ impl Builder {
         for (i, sd) in d.dirs.iter().enumerate() {
             order.push((sd.size, i as u32 | 0x8000_0000));
         }
-        order.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        order.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
 
         for (_, tag) in order {
             if tag & 0x8000_0000 != 0 {
