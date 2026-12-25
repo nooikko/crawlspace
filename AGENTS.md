@@ -11,8 +11,8 @@ quickly, run `cargo test --lib` and `cargo clippy --all-targets` in `src-tauri`.
 For the UI, run `pnpm check`.
 
 `pnpm dev` on its own shows an empty shell: every view needs the Rust side, so
-use `pnpm tauri dev`. `CRAWLSPACE_AUTOSCAN=<path>`, `CRAWLSPACE_VIEW` and `CRAWLSPACE_THEME` skip the
-clicking.
+use `pnpm tauri dev`. `CRAWLSPACE_AUTOSCAN=<path>`, `CRAWLSPACE_VIEW` and
+`CRAWLSPACE_THEME` skip the clicking.
 
 ## Things that will bite you
 
@@ -32,7 +32,7 @@ clicking.
   and only the ones the volume supports. APFS, HFS+, exFAT and network drives
   differ.
 - **Scanning must not download iCloud files** or leave the volume it started on.
-- **The scan path is measured.** Compare `crawlspace-bench` before and after a change to
+- **The scan path is measured.** Compare the `bench` example before and after a change to
   `scanner.rs`.
 - **The treemap buffer layout exists twice**: written in `treemap.rs`, read in
   `Treemap.svelte`. The kind colours do too, in `treemap.rs` and

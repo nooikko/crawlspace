@@ -21,9 +21,9 @@ pnpm tauri dev
 
 The first build takes a few minutes.
 
-To skip the clicking, `CRAWLSPACE_AUTOSCAN=<path>` starts a scan on launch, `CRAWLSPACE_VIEW` picks the
-view (`explorer`, `hidden`, `apps`, `largest`), and `CRAWLSPACE_THEME=light|dark` forces a
-theme.
+To skip the clicking, `CRAWLSPACE_AUTOSCAN=<path>` starts a scan on launch,
+`CRAWLSPACE_VIEW` picks the view (`explorer`, `hidden`, `apps`, `largest`), and
+`CRAWLSPACE_THEME=light|dark` forces a theme.
 
 Each rebuild changes the app's signature, so macOS may forget its Full Disk Access.
 Signing with a stable identity avoids that.
@@ -42,7 +42,7 @@ cargo test --lib
 If you touched the scanner, compare its speed before and after:
 
 ```sh
-cargo run --release --example crawlspace-bench -- ~/Library
+cargo run --release --example bench -- ~/Library
 ```
 
 If you changed dependencies, regenerate the notices as described at the top of

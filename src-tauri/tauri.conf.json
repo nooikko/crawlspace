@@ -1,7 +1,7 @@
 {
 	"$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
 	"productName": "Crawlspace",
-	"identifier": "dev.crawlspace.app",
+	"identifier": "io.github.nooikko.crawlspace",
 	"build": {
 		"frontendDist": "../dist",
 		"devUrl": "http://localhost:1421",
