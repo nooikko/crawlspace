@@ -1,0 +1,28 @@
+# cargo deny check   (run in src-tauri)
+
+[graph]
+# The app only ships for macOS.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+
+[advisories]
+ignore = []
+
+[licenses]
+# Only licenses that are needed. MPL-2.0 is copyleft per file: fine for
+# unmodified crates, whose source THIRD_PARTY_LICENSES.md links to.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
