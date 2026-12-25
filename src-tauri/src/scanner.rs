@@ -27,7 +27,7 @@ pub const F_DELETED: u8 = 128;
 const UF_HIDDEN: u32 = 0x8000;
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
 const SF_DATALESS: u32 = 0x4000_0000;
-const DIR_MNTSTATUS_MNTPT: u32 = 1;
+pub(crate) const DIR_MNTSTATUS_MNTPT: u32 = 1;
 const VREG: u32 = 1;
 pub(crate) const VDIR: u32 = 2;
 
@@ -242,7 +242,7 @@ pub fn build_pool() -> rayon::ThreadPool {
 
 /// Listing an iCloud folder that isn't on this Mac makes macOS fetch it. With
 /// this set, the calling thread gets EDEADLK instead.
-fn no_downloads() {
+pub(crate) fn no_downloads() {
     unsafe { setiopolicy_np(IOPOL_DATALESS, IOPOL_SCOPE_THREAD, IOPOL_DATALESS_OFF) };
 }
 
