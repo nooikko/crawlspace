@@ -1,4 +1,4 @@
-//! Headless scan benchmark: `cargo run --release --bin crawlspace-bench -- <path>`
+//! Headless scan benchmark: `cargo run --release --example crawlspace-bench -- <path>`
 use std::time::Instant;
 
 use crawlspace_lib::{insights, run_scan, scanner, treemap};

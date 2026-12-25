@@ -42,7 +42,7 @@ cargo test --lib
 If you touched the scanner, compare its speed before and after:
 
 ```sh
-cargo run --release --bin crawlspace-bench -- ~/Library
+cargo run --release --example crawlspace-bench -- ~/Library
 ```
 
 If you changed dependencies, regenerate the notices as described at the top of
