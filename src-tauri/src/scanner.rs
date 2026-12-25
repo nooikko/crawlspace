@@ -1,8 +1,8 @@
-//! Parallel filesystem walker built on `getattrlistbulk(2)`.
+//! Walks a folder and everything under it, and adds up the space it takes.
 //!
-//! One syscall returns a whole batch of directory entries *with* their
-//! attributes (type, flags, allocated size, inode, ...), so we never pay for a
-//! per-file `lstat`. Directories fan out over a rayon work-stealing pool.
+//! Each folder is read in bulk, attributes included, because asking about files
+//! one at a time is what makes `du` slow. Subfolders are scanned in parallel and
+//! keep their own totals, which are summed on the way back up.
 
 use std::ffi::CString;
 use std::sync::Arc;
