@@ -18,7 +18,8 @@
 - **Find out what each app really costs.** Caches, containers, logs and support files
   are added up per app, wherever macOS scattered them.
 - **Track down developer leftovers.** Xcode's DerivedData, simulators, Docker,
-  package caches, and every `node_modules`, Rust `target` and virtualenv in the scan.
+  package caches, and your projects' `node_modules`, Rust `target` folders and
+  virtualenvs.
 - **Know what you'll get back before you delete.** Copies and hard links often share
   their space, so the size of a file isn't always what deleting it frees. Crawlspace
   works out the difference before it asks you to confirm.
@@ -48,8 +49,8 @@ grant it again after installing an update.
 
 Items go through Finder, so "Put Back" works. The first time, macOS asks whether
 Crawlspace may control Finder. If you say no, the app uses the system's own
-Trash call instead, which needs no permission but may leave "Put Back" out. The
-space only comes back once you empty the Trash.
+Trash call instead, which needs no permission but may leave "Put Back" out. It
+also does that on other drives. The space only comes back once you empty the Trash.
 
 ### Build it yourself
 
