@@ -1,139 +1,75 @@
 # Crawlspace
 
-A WinDirStat-style disk usage explorer for macOS, built with Tauri 2, Rust and Svelte 5.
-It's built to show where space goes in the places Finder hides: `~/Library`,
-app containers, caches, dotfiles and developer leftovers.
+**See what's filling your Mac, including everything Finder hides.**
 
-## What it shows
+<!-- screenshot -->
 
-- **Live results while scanning**: the biggest folders three levels deep are
-  ranked with running totals while the walk is in progress, so the big
-  folders (`~/Library`, `~/dev`, …) are visible within seconds. A folder turns
-  solid and shows "Done" once its subtree is fully counted, which makes its
-  number final. The full explorer opens when the walk completes.
-- **Explorer**: folder tree with share-of-parent bars, a breakdown by kind and
-  extension, and a cushion-shaded squarified treemap. Hidden data is drawn
-  **hatched**, so you can see how much of a folder you'd never see in Finder.
-  Click a block to select it in the tree, double-click to zoom in, right-click
-  for Reveal in Finder, Copy path, and Move to Trash.
-- **Hidden**: the outermost hidden items (dotfiles, `~/Library`, `UF_HIDDEN`
-  folders), largest first.
-- **Apps**: everything each app keeps across `Application Support`,
-  `Containers`, `Group Containers`, `Caches`, `Logs`, `Preferences`, `WebKit`
-  and so on, matched to the app via bundle IDs in `/Applications`.
-- **Largest files**: the biggest files under the current view (respects the
-  kind or extension highlight).
-- **Found in this scan** (sidebar): known space hogs (Xcode DerivedData,
-  simulators, DeviceSupport, Docker, npm/pnpm/Yarn/Cargo/Gradle caches,
-  Hugging Face, Ollama, iPhone backups, Trash, …) plus every
-  `node_modules`, Rust `target`, virtualenv, `.next` and `.git` folder found.
+[![CI](https://github.com/nooikko/crawlspace/actions/workflows/ci.yml/badge.svg)](https://github.com/nooikko/crawlspace/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## Why it's fast
+## What you can do with it
 
-Measured on a 14-core Apple silicon Mac, warm cache:
+- **Watch the big folders surface within seconds.** Running totals appear while the
+  scan is still going, and a home folder with 10.9 million files and folders finishes
+  in under a minute on an Apple silicon Mac.
+- **See the whole disk at a glance.** Every block in the map is a file, sized by the
+  space it takes. Hidden data is hatched, so you can tell what Finder would never
+  have shown you.
+- **Find out what each app really costs.** Caches, containers, logs and support files
+  are added up per app, wherever macOS scattered them.
+- **Track down developer leftovers.** Xcode's DerivedData, simulators, Docker,
+  package caches, and every `node_modules`, Rust `target` and virtualenv in the scan.
+- **Know what you'll get back before you delete.** Copies and hard links often share
+  their space, so the size of a file isn't always what deleting it frees. Crawlspace
+  works out the difference before it asks you to confirm.
+- **Change your mind.** Items go to the Trash and nothing is erased for good until
+  you empty it.
+- **Keep it to yourself.** No account, no telemetry, no network requests.
 
-| Scan | Entries | Time |
-|---|---|---|
-| `~/Library` | 2.0M | 8.4 s (~237k entries/s) |
-| `~/dev/auto-apply` | 11.2M | 47 s |
-| `~` | 10.9M | 48 s |
+## Get started
 
-Memory: the finished tree costs ~75 bytes per entry (40-byte node plus name
-bytes; 151 MB for 2M entries). Peak during the scan-to-tree handoff is about
-twice that.
+You need macOS 12 or later, on Apple silicon or Intel.
 
-After the scan, building the tree takes ~90 ms for 2M entries. A kind/extension
-breakdown takes 7 ms, treemap layout plus rasterization of 74k cushions at
-2400×1200 takes 9 + 12 ms, and insights take 7 ms. For comparison, `find -ls`
-needs 35 s for `~/Library`, and `du -sk ~` hadn't finished after 5 minutes.
+1. Download the .dmg from the [latest release](https://github.com/nooikko/crawlspace/releases/latest)
+   and drag Crawlspace to Applications.
+2. **Opening it the first time:** the app isn't notarized by Apple yet, so macOS
+   blocks it. Try to open it once, then go to System Settings › Privacy & Security and
+   click **Open Anyway**.
+3. Pick a disk or folder to scan.
 
-- **`getattrlistbulk(2)`** returns a batch of directory entries *with* type,
-  flags, allocated size, inode and link count in one syscall, so there is no
-  per-file `lstat`. Attribute fetching is effectively free: requesting sizes or
-  not made no measurable difference.
-- **`openat` from the parent fd** instead of absolute paths.
-- **Rayon work-stealing** across directories, with ~¾ of the cores. On APFS,
-  more threads than that got *slower* from kernel-side contention (14 threads:
-  11.1 s, 10 threads: 8.9 s, 4 threads: 13.4 s on `~/Library`). Override it
-  with `CRAWLSPACE_THREADS`.
-- **Live totals are nearly free**: each finished directory adds its bytes to
-  at most four shared atomic counters. An interleaved A/B showed no
-  measurable cost.
-- **Compact preorder arena**: one 40-byte node per entry and a shared name
-  pool. Every subtree is the contiguous range `id..end`, so aggregations are
-  linear scans and "is X inside Y" is a range check.
-- **Treemap rendered in Rust**: squarified layout plus van Wijk cushion
-  shading, rasterized in parallel, shipped to the webview as one binary IPC
-  buffer (pixels + hit-test table).
-
-Prior art that informed this: [Layland](https://github.com/daformat/layland)
-(same syscall/arena/cushion approach in Swift) and Andrew Healey's
-[dumac write-up](https://healeycodes.com/optimizing-my-disk-usage-program)
-(Rayon over Tokio for `getattrlistbulk` walks).
-
-### Sizes and correctness
-
-- Sizes are **allocated bytes on disk**, not logical length. Sparse files like
-  `Docker.raw` therefore show their real footprint.
-- Hard links are counted once (by device + inode), always at the same name: the
-  first one alphabetically, with a folder's own files before its subfolders.
-- Scanning `/` crosses into the other APFS volumes of the boot container
-  (Data, Preboot, VM, …) but skips `/System/Volumes/Data` itself, since
-  firmlinks already expose it, and skips external drives and network mounts.
-- APFS clones share blocks. They aren't de-duplicated, so a cloned file counts
-  in full at each location.
-- **What deleting frees** can therefore differ from the size. The status bar
-  (for the selected item, if it differs) and the Trash dialog work it out for
-  that one item, leaving out blocks and hard links that something else still
-  uses. It's a range when a copy was partly rewritten, since macOS doesn't say
-  how much is still shared, and "up to" the full size if the Trash dialog
-  would have to wait longer than 6 seconds. Space held by snapshots isn't taken
-  into account.
-
-## Full Disk Access
+### Full Disk Access
 
 Without it, macOS hides Mail, Messages, Safari and some app containers; those
 folders show up as "No access". Grant it in System Settings › Privacy &
-Security › Full Disk Access. The app links straight to that pane. Grants are
-tied to the code signature, so ad-hoc-signed dev builds may lose the grant
-after a rebuild. Sign with a stable identity if that gets annoying.
+Security › Full Disk Access. The app links straight to that pane. You may have to
+grant it again after installing an update.
 
-## Moving things to the Trash
+### Moving things to the Trash
 
 Items go through Finder, so "Put Back" works. The first time, macOS asks whether
 Crawlspace may control Finder. If you say no, the app uses the system's own
 Trash call instead, which needs no permission but may leave "Put Back" out. The
-space only comes back once you empty the Trash, so the free space shown doesn't
-change until then.
+space only comes back once you empty the Trash.
 
-Rescanning the same folder keeps your place: view, zoom level, selection and
-highlight.
+### Build it yourself
 
-## Development
+With [Rust](https://rustup.rs) 1.90+, Node 22.12+, pnpm 10 and Xcode's command line
+tools:
 
 ```sh
+git clone https://github.com/nooikko/crawlspace.git
+cd crawlspace
 pnpm install
-pnpm tauri dev                    # run the app
-pnpm tauri build                  # .app and .dmg in src-tauri/target/release/bundle
-pnpm check                        # svelte-check / TypeScript
-
-cd src-tauri
-cargo test --release --lib        # tree/scanner tests
-cargo run --release --bin crawlspace-bench -- ~/Library   # headless benchmark
+pnpm tauri build --bundles app
+open "src-tauri/target/release/bundle/macos/Crawlspace.app"
 ```
 
-Debug hooks: `CRAWLSPACE_AUTOSCAN=<path>` starts a scan on launch, `CRAWLSPACE_VIEW` picks the
-view (`explorer`, `hidden`, `apps`, `largest`), `CRAWLSPACE_THEME=light|dark`
-forces a theme.
+## More
 
-## Layout
+- [How it works](docs/how-it-works.md): why it's fast, and exactly what the sizes mean
+- [Ask a question](https://github.com/nooikko/crawlspace/discussions) or
+  [report a bug](https://github.com/nooikko/crawlspace/issues/new/choose)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md)
 
-```
-src-tauri/src/scanner.rs   getattrlistbulk walker, mount policy, hard links
-src-tauri/src/tree.rs      preorder arena, queries, breakdowns, tests
-src-tauri/src/treemap.rs   squarified layout, cushion rasterizer
-src-tauri/src/insights.rs  known locations, folder patterns, per-app footprint
-src-tauri/src/lib.rs       Tauri commands and scan lifecycle
-src-tauri/Info.plist       usage text for the Finder permission prompt
-src/                       Svelte UI
-```
+Made by [@nooikko](https://github.com/nooikko). [MIT licensed](LICENSE), with
+[third-party licenses](THIRD_PARTY_LICENSES.md).
