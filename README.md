@@ -1,31 +1,61 @@
+<div align="center">
+
+<img src="docs/images/icon.png" width="112" alt="">
+
 # Crawlspace
 
 **See what's filling your Mac, including everything Finder hides.**
 
-<!-- screenshot -->
-
 [![CI](https://github.com/nooikko/crawlspace/actions/workflows/ci.yml/badge.svg)](https://github.com/nooikko/crawlspace/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## What you can do with it
+[Download](https://github.com/nooikko/crawlspace/releases/latest) ·
+[Get started](#get-started) ·
+[How it works](docs/how-it-works.md)
 
-- **Watch the big folders surface within seconds.** Running totals appear while the
-  scan is still going, and a home folder with 10.9 million files and folders finishes
-  in under a minute on an Apple silicon Mac.
-- **See the whole disk at a glance.** Every block in the map is a file, sized by the
-  space it takes. Hidden data is hatched, so you can tell what Finder would never
-  have shown you.
-- **Find out what each app really costs.** Caches, containers, logs and support files
-  are added up per app, wherever macOS scattered them.
-- **Track down developer leftovers.** Xcode's DerivedData, simulators, Docker,
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/explorer-dark.webp">
+  <img src="docs/images/explorer-light.webp" alt="The Explorer view: a folder list with sizes above a colored map in which every block is a file. The Library folder is selected and hatched because Finder hides it.">
+</picture>
+
+Crawlspace scans a disk or folder and shows where the space went. A home folder with
+10.9 million files and folders takes under a minute on an Apple silicon Mac, and the
+big folders surface within seconds.
+
+- **The whole disk at a glance.** Every block in the map is a file, sized by the space
+  it takes and colored by kind.
+- **Developer leftovers, found for you.** Xcode's DerivedData, simulators, Docker,
   package caches, and your projects' `node_modules`, Rust `target` folders and
   virtualenvs.
-- **Know what you'll get back before you delete.** Copies and hard links often share
-  their space, so the size of a file isn't always what deleting it frees. Crawlspace
-  works out the difference before it asks you to confirm.
-- **Change your mind.** Items go to the Trash and nothing is erased for good until
-  you empty it.
-- **Keep it to yourself.** No account, no telemetry, no network requests.
+- **What you'll really get back.** Copies and hard links often share their space.
+  Crawlspace works out what deleting something frees before it asks you to confirm.
+- **Room to change your mind.** Items go to the Trash, and nothing is erased for good
+  until you empty it.
+- **Nothing leaves your Mac.** No account, no telemetry, no network requests.
+
+### See what Finder won't show you
+
+Dotfiles, your Library folder and anything else marked invisible, largest first. In the
+map, hidden data is hatched.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hidden-dark.webp">
+  <img src="docs/images/hidden-light.webp" alt="The Hidden view: the Library folder, .ollama, .cache and other hidden items listed by size.">
+</picture>
+
+### Find out what each app really costs
+
+Caches, containers, logs and support files are added up per app, wherever macOS
+scattered them.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/apps-dark.webp">
+  <img src="docs/images/apps-light.webp" alt="The Apps view: each app with a bar split into the app itself, its support files, containers and caches.">
+</picture>
+
+<sub>Screenshots show a made-up home folder.</sub>
 
 ## Get started
 
