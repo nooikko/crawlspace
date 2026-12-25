@@ -1,8 +1,12 @@
 {
   "name": "crawlspace",
   "private": true,
-  "version": "0.1.0",
+  "license": "MIT",
   "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",

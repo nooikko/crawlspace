@@ -1,7 +1,6 @@
 {
 	"$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
 	"productName": "Crawlspace",
-	"version": "0.1.0",
 	"identifier": "dev.crawlspace.app",
 	"build": {
 		"frontendDist": "../dist",
@@ -33,7 +32,17 @@
 		"active": true,
 		"targets": ["app", "dmg"],
 		"category": "Utility",
-		"macOS": { "minimumSystemVersion": "12.0" },
+		"license": "MIT",
+		"copyright": "Copyright © 2026 Quinn Penney",
+		"homepage": "https://github.com/nooikko/crawlspace",
+		"resources": {
+			"../LICENSE": "LICENSE",
+			"../THIRD_PARTY_LICENSES.md": "THIRD_PARTY_LICENSES.md"
+		},
+		"macOS": {
+			"minimumSystemVersion": "12.0",
+			"entitlements": "Entitlements.plist"
+		},
 		"icon": [
 			"icons/32x32.png",
 			"icons/128x128.png",

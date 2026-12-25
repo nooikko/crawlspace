@@ -2,7 +2,10 @@
 name = "crawlspace"
 version = "0.1.0"
 description = "Disk usage explorer for macOS that surfaces hidden and application data"
-authors = ["Quinn"]
+authors = ["Quinn Penney"]
+license = "MIT"
+repository = "https://github.com/nooikko/crawlspace"
+publish = false
 edition = "2024"
 rust-version = "1.90"
 default-run = "crawlspace"
