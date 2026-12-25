@@ -21,6 +21,8 @@ clicking.
   and never delete anything directly.
 - **Don't trash real files to test.** It also drives Finder, which raises a
   permission dialog. Test path handling as plain functions, in a temp folder.
+- **Never open a visible browser to test the UI.** The windows steal focus from
+  whoever is using the Mac. Run it headless, with the Tauri calls mocked.
 - **Node ids are positions in one tree.** A rescan makes a new tree, so an id held
   across one points at something else. Hold a path and look it up again, and
   refetch when `app.version` changes.
