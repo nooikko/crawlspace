@@ -293,3 +293,57 @@ pub fn render(tree: &Tree, root: u32, width: u32, height: u32, opts: &RenderOpts
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scanner::{DirScan, FileRec};
+
+    fn tree(sizes: &[u64]) -> Tree {
+        let mut d = DirScan::default();
+        d.names = b"f".to_vec();
+        for &alloc in sizes {
+            d.files.push(FileRec { alloc, logical: alloc, name_off: 0, mtime: 0, name_len: 1, flags: 0 });
+        }
+        d.size = sizes.iter().sum();
+        d.node_count = sizes.len() as u64 + 1;
+        Tree::build(d, "/r".into())
+    }
+
+    /// Awkward sizes must neither crash nor leave the buffer out of step with
+    /// what Treemap.svelte reads, and the blocks must add up to the whole view.
+    #[test]
+    fn awkward_sizes_fill_the_view() {
+        let mut lopsided = vec![1u64 << 50];
+        lopsided.extend((0..20_000).map(|i| 4096 * (i % 7)));
+        let steps: Vec<u64> = (1..400).map(|i| i * i * i).collect();
+        let cases = [vec![], vec![0, 0], vec![1], vec![u64::MAX / 2, 1], lopsided, vec![4096; 20_000], steps];
+        for sizes in &cases {
+            let t = tree(sizes);
+            for (w, h) in [(0, 0), (0, 50), (1, 1), (1, 900), (900, 1), (2, 3), (640, 401)] {
+                for hatch in [0.0, 2.0, f32::NAN] {
+                    let opts = RenderOpts { highlight: Highlight::Kind(200), dark: false, hatch };
+                    let b = render(&t, 0, w, h, &opts);
+                    let u = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+                    let n = u(8) as usize;
+                    assert_eq!((u(0), u(4)), (w, h));
+                    assert_eq!(b.len(), 16 + n * 24 + (w * h * 4) as usize);
+                    if w * h == 0 || t.nodes[0].size == 0 {
+                        assert_eq!(n, 0);
+                        continue;
+                    }
+                    let mut area = 0f64;
+                    for i in 0..n {
+                        let f = |k: usize| f32::from_bits(u(16 + i * 24 + k * 4));
+                        let (x, y, rw, rh) = (f(0), f(1), f(2), f(3));
+                        assert!(x > -0.5 && y > -0.5 && x + rw < w as f32 + 0.5 && y + rh < h as f32 + 0.5);
+                        assert!((u(16 + i * 24 + 16) as usize) < t.nodes.len());
+                        area += rw as f64 * rh as f64;
+                    }
+                    let full = (w * h) as f64;
+                    assert!((area - full).abs() < full * 0.01 + 0.01, "{area} of {full}, {} items", sizes.len());
+                }
+            }
+        }
+    }
+}
