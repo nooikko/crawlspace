@@ -34,6 +34,27 @@ impl AppState {
     fn tree(&self) -> Result<Arc<Tree>, String> {
         self.tree.read().clone().ok_or_else(|| "Nothing scanned yet".to_string())
     }
+    /// Make this the running scan, and stop the one before it.
+    fn begin_scan(&self, ctx: Arc<ScanCtx>) {
+        if let Some(prev) = self.scan.lock().replace(ctx) {
+            prev.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+    /// Take in the result, or null if cancelled. False if a newer scan has
+    /// started. One lock for all of it, so that one can't start halfway.
+    fn finish_scan(&self, ctx: &Arc<ScanCtx>, tree: Option<Tree>) -> bool {
+        let mut scan = self.scan.lock();
+        if !scan.as_ref().is_some_and(|c| Arc::ptr_eq(c, ctx)) {
+            return false;
+        }
+        *scan = None;
+        if let Some(t) = tree {
+            let old = self.tree.write().replace(Arc::new(t));
+            drop(scan);
+            drop(old); // slow for a big tree
+        }
+        true
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -125,12 +146,9 @@ fn start_scan(app: AppHandle, state: State<'_, AppState>, path: String) -> Resul
     }
     // The walker never follows symlinks, so resolve one given as the root.
     let path = std::fs::canonicalize(&path).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or(path);
-    if let Some(prev) = state.scan.lock().take() {
-        prev.cancel.store(true, Ordering::Relaxed);
-    }
     state.reclaim.lock().store(true, Ordering::Relaxed);
     let ctx = Arc::new(ScanCtx::new(&path));
-    *state.scan.lock() = Some(ctx.clone());
+    state.begin_scan(ctx.clone());
     let pool = state.pool();
 
     // Progress ticker.
@@ -156,17 +174,14 @@ fn start_scan(app: AppHandle, state: State<'_, AppState>, path: String) -> Resul
         .spawn(move || {
             let (tree, summary) = run_scan(&pool, &ctx, &path);
             let state = app.state::<AppState>();
-            let current = state.scan.lock().as_ref().is_some_and(|c| Arc::ptr_eq(c, &ctx));
-            if !current {
+            if !state.finish_scan(&ctx, (!summary.cancelled).then_some(tree)) {
                 return; // superseded by a newer scan
             }
-            *state.scan.lock() = None;
             if summary.cancelled {
                 let _ = app.emit("scan-cancelled", ());
                 return;
             }
             eprintln!("[crawlspace] scanned {} files in {} ms (+{} ms build)", summary.files, summary.scan_ms, summary.build_ms);
-            *state.tree.write() = Some(Arc::new(tree));
             let _ = app.emit("scan-done", summary);
         })
         .map_err(|e| e.to_string())?;
@@ -341,9 +356,6 @@ fn copy_text(text: &str, args: &[&str]) -> std::io::Result<()> {
     if status.success() { Ok(()) } else { Err(std::io::Error::other(format!("pbcopy {status}"))) }
 }
 
-/// `path` is what the user confirmed. If the tree changed in the meantime, `id`
-/// may be something else by now, so nothing is touched unless they still match.
-/// Returns how many folders were removed from the tree.
 /// What deleting an item would free, or null if that takes too long to find out
 /// or another estimate has replaced this one.
 #[tauri::command(async)]
@@ -359,9 +371,12 @@ fn reclaimable(state: State<'_, AppState>, id: u32) -> Result<Option<reclaim::Re
     Ok(reclaim::reclaim(&pool, &path, is_dir, Duration::from_secs(60), &cancel))
 }
 
+/// `path` is what the user confirmed. If the tree changed in the meantime, `id`
+/// may be something else by now, so nothing is touched unless they still match.
+/// Returns how many folders were removed from the tree.
 #[tauri::command]
 async fn trash_node(state: State<'_, AppState>, id: u32, path: String) -> Result<u64, String> {
-    {
+    let is_dir = {
         let t = state.tree()?;
         check(&t, id)?;
         if id == 0 {
@@ -370,9 +385,13 @@ async fn trash_node(state: State<'_, AppState>, id: u32, path: String) -> Result
         if t.path(id) != path {
             return Err("The scan changed in the meantime, so nothing was moved. Try again.".into());
         }
-    }
+        if !path_is_exact(&t, id) {
+            return Err("Its path has characters that can't be read, so nothing was moved. Use Finder instead.".into());
+        }
+        t.nodes[id as usize].flags & scanner::F_DIR != 0
+    };
     let target = path.clone();
-    tauri::async_runtime::spawn_blocking(move || move_to_trash(&target)).await.map_err(|e| e.to_string())??;
+    tauri::async_runtime::spawn_blocking(move || move_to_trash(&target, is_dir)).await.map_err(|e| e.to_string())??;
     let mut guard = state.tree.write();
     // A rescan may have replaced the tree while Finder was busy.
     let Some(arc) = guard.as_mut() else { return Ok(0) };
@@ -381,26 +400,119 @@ async fn trash_node(state: State<'_, AppState>, id: u32, path: String) -> Result
     Ok(Arc::make_mut(arc).mark_deleted(id))
 }
 
+/// Whether `Tree::path` is the real path. Names that aren't valid UTF-8 are shown
+/// as "�", which could be the name of a different file.
+fn path_is_exact(t: &Tree, id: u32) -> bool {
+    let mut cur = id;
+    while cur != 0 {
+        let n = &t.nodes[cur as usize];
+        let start = n.name_off as usize;
+        if std::str::from_utf8(&t.names[start..start + n.name_len as usize]).is_err() {
+            return false;
+        }
+        cur = n.parent;
+    }
+    true
+}
+
 /// Ask Finder, so that "Put Back" works. If the user doesn't let the app control
 /// Finder, use the system call, which needs no permission.
-fn move_to_trash(path: &str) -> Result<(), String> {
+fn move_to_trash(path: &str, is_dir: bool) -> Result<(), String> {
     use trash::macos::{DeleteMethod, TrashContextExtMacos};
+    let before = still_as_scanned(path, is_dir)?;
+    if holds_mount(path, &mount_points()?) {
+        return Err(format!("Another disk or network folder is mounted in {path}, so nothing was moved. Eject it first."));
+    }
     let mut ctx = trash::TrashContext::default();
-    ctx.set_delete_method(DeleteMethod::Finder);
+    // Finder deletes right away on a volume without a Trash. The system call fails.
+    let finder = shares_home_volume(path);
+    ctx.set_delete_method(if finder { DeleteMethod::Finder } else { DeleteMethod::NsFileManager });
     let mut res = ctx.delete(path);
-    if res.as_ref().is_err_and(|e| e.to_string().contains(NOT_AUTHORIZED)) {
+    if finder && res.as_ref().is_err_and(|e| e.to_string().contains(NOT_AUTHORIZED)) {
         ctx.set_delete_method(DeleteMethod::NsFileManager);
         res = ctx.delete(path);
     }
-    res.map_err(|e| format!("Couldn't move {path} to the Trash: {}", trash_reason(&e.to_string())))
+    verify_moved(path, before, res.map_err(|e| trash_reason(&e.to_string()).to_string()))
+        .map_err(|e| format!("Couldn't move {path} to the Trash: {e}"))
+}
+
+/// Device and inode. Doesn't follow a symlink.
+fn identity(path: &str) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).map(|m| (m.dev(), m.ino()))
+}
+
+/// The scan can be hours old. Refuse if the path now leads somewhere else.
+fn still_as_scanned(path: &str, is_dir: bool) -> Result<(u64, u64), String> {
+    let changed = || format!("{path} has changed since the scan, so nothing was moved. Scan again.");
+    // The walker never follows symlinks, so one above the item is new.
+    for dir in std::path::Path::new(path).ancestors().skip(1) {
+        if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+            return Err(changed());
+        }
+    }
+    let now = std::fs::symlink_metadata(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{path} isn't there any more. Scan again."),
+        _ => format!("Couldn't check {path}: {e}"),
+    })?;
+    if now.is_dir() != is_dir {
+        return Err(changed());
+    }
+    identity(path).map_err(|_| changed())
+}
+
+/// Go by what is on disk. Finder can give up waiting (for a password, say) on
+/// something it then moves, or skip an item without an error.
+fn verify_moved(path: &str, before: (u64, u64), res: Result<(), String>) -> Result<(), String> {
+    let after = identity(path);
+    match res {
+        Ok(()) if after.as_ref().is_ok_and(|a| *a == before) => Err("Finder left it where it was.".into()),
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let gone = after.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            // Without its folder, the whole disk may have gone.
+            let folder = std::path::Path::new(path).parent().is_some_and(|p| p.is_dir());
+            if gone && folder { Ok(()) } else { Err(e) }
+        }
+    }
+}
+
+fn shares_home_volume(path: &str) -> bool {
+    matches!((identity(path), identity(&insights::home())), (Ok(a), Ok(b)) if a.0 == b.0)
+}
+
+/// A mounted volume moves along with the folder it's in, and emptying the Trash
+/// would then delete what's on it.
+fn holds_mount(path: &str, mounts: &[String]) -> bool {
+    // The same folder has two paths on the startup disk.
+    let short = |p: &str| p.strip_prefix("/System/Volumes/Data").filter(|r| r.starts_with('/')).unwrap_or(p).to_string();
+    let path = short(path);
+    mounts.iter().any(|m| short(m).strip_prefix(path.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('/')))
+}
+
+fn mount_points() -> Result<Vec<String>, String> {
+    let fail = || format!("Couldn't check for mounted disks: {}", std::io::Error::last_os_error());
+    let n = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+    if n <= 0 {
+        return Err(fail());
+    }
+    // Room for a few more, in case one is mounted right now.
+    let mut v: Vec<libc::statfs> = vec![unsafe { std::mem::zeroed() }; n as usize + 16];
+    let size = std::mem::size_of_val(v.as_slice()) as libc::c_int;
+    let n = unsafe { libc::getfsstat(v.as_mut_ptr(), size, libc::MNT_NOWAIT) };
+    if n <= 0 {
+        return Err(fail());
+    }
+    v.truncate(n as usize);
+    Ok(v.iter().map(|s| unsafe { std::ffi::CStr::from_ptr(s.f_mntonname.as_ptr()) }.to_string_lossy().into_owned()).collect())
 }
 
 /// errAEEventNotPermitted, as osascript prints it.
 const NOT_AUTHORIZED: &str = "(-1743)";
 
-/// The readable part of an osascript failure.
+/// The readable part of an osascript or system call failure.
 fn trash_reason(e: &str) -> &str {
-    let msg = e.rsplit_once("execution error: ").map_or(e, |(_, m)| m);
+    let msg = ["execution error: ", "`trashItemAtURL` failed: "].iter().find_map(|m| e.rsplit_once(*m)).map_or(e, |(_, m)| m);
     msg.split("\\n").next().unwrap_or(msg).trim_end_matches(['"', '}', ' ', '\n'])
 }
 
@@ -527,6 +639,95 @@ mod tests {
         };
         assert_eq!(trash_reason(&e.to_string()), "Finder got an error: No such item. (-1728)");
         assert_eq!(trash_reason("plain"), "plain");
+        let e = trash::Error::Unknown {
+            description: "While deleting '\"/Volumes/x/a\"', `trashItemAtURL` failed: The volume “x” doesn’t have one.".into(),
+        };
+        assert_eq!(trash_reason(&e.to_string()), "The volume “x” doesn’t have one.");
+    }
+
+    fn temp(name: &str) -> String {
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("crawlspace-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.into_os_string().into_string().unwrap()
+    }
+
+    #[test]
+    fn refuses_what_changed_since_the_scan() {
+        let d = temp("changed");
+        std::fs::create_dir_all(format!("{d}/real/sub")).unwrap();
+        std::fs::write(format!("{d}/real/sub/f"), "x").unwrap();
+        std::os::unix::fs::symlink(format!("{d}/real"), format!("{d}/link")).unwrap();
+        assert!(still_as_scanned(&format!("{d}/real/sub/f"), false).is_ok());
+        assert!(still_as_scanned(&format!("{d}/real/sub"), true).is_ok());
+        // The link itself can go. What it leads to can't, through it.
+        assert!(still_as_scanned(&format!("{d}/link"), false).is_ok());
+        assert!(still_as_scanned(&format!("{d}/link/sub/f"), false).is_err());
+        assert!(still_as_scanned(&format!("{d}/real/sub"), false).is_err());
+        assert!(still_as_scanned(&format!("{d}/link"), true).is_err());
+        assert!(still_as_scanned(&format!("{d}/none"), false).unwrap_err().contains("isn't there"));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn believes_the_disk_over_finder() {
+        let d = temp("moved");
+        let f = format!("{d}/f");
+        std::fs::write(&f, "x").unwrap();
+        let before = identity(&f).unwrap();
+        assert!(verify_moved(&f, before, Ok(())).is_err());
+        assert_eq!(verify_moved(&f, before, Err("timed out".into())), Err("timed out".into()));
+        std::fs::rename(&f, format!("{d}/elsewhere")).unwrap();
+        assert!(verify_moved(&f, before, Ok(())).is_ok());
+        assert!(verify_moved(&f, before, Err("timed out".into())).is_ok());
+        // An app put a new one in its place.
+        std::fs::write(&f, "y").unwrap();
+        assert!(verify_moved(&f, before, Ok(())).is_ok());
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(verify_moved(&f, before, Err("disk gone".into())).is_err());
+    }
+
+    #[test]
+    fn keeps_mounted_volumes_out_of_the_trash() {
+        let mounts = ["/", "/System/Volumes/Data", "/Users/me/nas/share"].map(String::from);
+        assert!(holds_mount("/Users/me/nas", &mounts));
+        assert!(holds_mount("/Users/me/nas/share", &mounts));
+        assert!(holds_mount("/System/Volumes/Data/Users/me/nas", &mounts));
+        assert!(!holds_mount("/Users/me/nas/share/file", &mounts));
+        assert!(!holds_mount("/Users/me/na", &mounts));
+        assert!(mount_points().unwrap().contains(&"/".to_string()));
+    }
+
+    fn tree_of(names: &[&[u8]]) -> Tree {
+        let mut d = scanner::DirScan::default();
+        for n in names {
+            let name_off = d.names.len() as u32;
+            d.names.extend_from_slice(n);
+            d.files.push(scanner::FileRec { alloc: 1, logical: 1, name_off, mtime: 0, name_len: n.len() as u16, flags: 0 });
+        }
+        Tree::build(d, "/r".into())
+    }
+
+    #[test]
+    fn unreadable_names_are_not_mistaken_for_others() {
+        let t = tree_of(&[b"a\xff", "�".as_bytes()]);
+        // Two files, one path.
+        assert_eq!(t.path(1), t.path(2));
+        let exact = [1, 2].map(|i| path_is_exact(&t, i));
+        assert_eq!(exact.iter().filter(|e| **e).count(), 1);
+    }
+
+    #[test]
+    fn a_replaced_scan_leaves_the_newer_one_alone() {
+        let state = AppState::default();
+        let (a, b) = (Arc::new(ScanCtx::new("/")), Arc::new(ScanCtx::new("/")));
+        state.begin_scan(a.clone());
+        state.begin_scan(b.clone());
+        assert!(a.cancel.load(Ordering::Relaxed));
+        assert!(!state.finish_scan(&a, Some(tree_of(&[b"old"]))));
+        assert!(state.tree().is_err());
+        assert!(state.finish_scan(&b, Some(tree_of(&[b"new"]))));
+        assert_eq!(state.tree().unwrap().path(1), "/r/new");
     }
 
     #[test]
