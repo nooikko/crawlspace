@@ -267,7 +267,11 @@ fn largest_files(
     let t = state.tree()?;
     check(&t, id)?;
     let ext_id = match ext {
-        Some(e) => Some(t.ext_id(&e).ok_or("Unknown extension")?),
+        // The highlight outlives a rescan, and the last such file may be gone.
+        Some(e) => match t.ext_id(&e) {
+            Some(x) => Some(x),
+            None => return Ok(Vec::new()),
+        },
         None => None,
     };
     Ok(t.largest_files(id, limit.min(5000), ext_id, kind).into_iter().map(|i| t.info(i)).collect())
