@@ -33,7 +33,7 @@ Where a package offers a choice of licenses, it is used under the one reproduced
 | [cfb 0.14.0](https://github.com/mdsteele/rust-cfb) | MIT |
 | [cfg-if 1.0.5](https://github.com/rust-lang/cfg-if) | MIT OR Apache-2.0 |
 | [chrono 0.4.45](https://github.com/chronotope/chrono) | MIT OR Apache-2.0 |
-| [cookie 0.18.2](https://github.com/SergioBenitez/cookie-rs) | MIT OR Apache-2.0 |
+| [cookie 0.18.4](https://github.com/SergioBenitez/cookie-rs) | MIT OR Apache-2.0 |
 | [core-foundation 0.10.1](https://github.com/servo/core-foundation-rs) | MIT OR Apache-2.0 |
 | [core-foundation-sys 0.8.7](https://github.com/servo/core-foundation-rs) | MIT OR Apache-2.0 |
 | [core-graphics 0.25.0](https://github.com/servo/core-foundation-rs) | MIT OR Apache-2.0 |
@@ -68,7 +68,7 @@ Where a package offers a choice of licenses, it is used under the one reproduced
 | [foldhash 0.2.0](https://github.com/orlp/foldhash) | Zlib |
 | [foreign-types 0.5.0](https://github.com/sfackler/foreign-types) | MIT OR Apache-2.0 |
 | [foreign-types-shared 0.3.1](https://github.com/sfackler/foreign-types) | MIT OR Apache-2.0 |
-| [form_urlencoded 1.2.2](https://github.com/servo/rust-url) | MIT OR Apache-2.0 |
+| [form_urlencoded 1.2.3](https://github.com/servo/rust-url) | MIT OR Apache-2.0 |
 | [getrandom 0.3.4](https://github.com/rust-random/getrandom) | MIT OR Apache-2.0 |
 | [getrandom 0.4.3](https://github.com/rust-random/getrandom) | MIT OR Apache-2.0 |
 | [glob 0.3.4](https://github.com/rust-lang/glob) | MIT OR Apache-2.0 |
@@ -129,7 +129,7 @@ Where a package offers a choice of licenses, it is used under the one reproduced
 | [percent-encoding 2.3.2](https://github.com/servo/rust-url/) | MIT OR Apache-2.0 |
 | [phf 0.13.1](https://github.com/rust-phf/rust-phf) | MIT |
 | [phf_shared 0.13.1](https://github.com/rust-phf/rust-phf) | MIT |
-| [pin-project-lite 0.2.17](https://github.com/taiki-e/pin-project-lite) | Apache-2.0 OR MIT |
+| [pin-project-lite 0.2.19](https://github.com/taiki-e/pin-project-lite) | Apache-2.0 OR MIT |
 | [plist 1.10.1](https://github.com/ebarnard/rust-plist/) | MIT |
 | [png 0.18.1](https://github.com/image-rs/image-png) | MIT OR Apache-2.0 |
 | [potential_utf 0.1.6](https://github.com/unicode-org/icu4x) | Unicode-3.0 |
@@ -155,9 +155,9 @@ Where a package offers a choice of licenses, it is used under the one reproduced
 | [scopeguard 1.2.0](https://github.com/bluss/scopeguard) | MIT OR Apache-2.0 |
 | [selectors 0.38.0](https://github.com/servo/stylo) | MPL-2.0 |
 | [semver 1.0.28](https://github.com/dtolnay/semver) | MIT OR Apache-2.0 |
-| [serde 1.0.229](https://github.com/serde-rs/serde) | MIT OR Apache-2.0 |
-| [serde_core 1.0.229](https://github.com/serde-rs/serde) | MIT OR Apache-2.0 |
-| [serde_json 1.0.152](https://github.com/serde-rs/json) | MIT OR Apache-2.0 |
+| [serde 1.0.230](https://github.com/serde-rs/serde) | MIT OR Apache-2.0 |
+| [serde_core 1.0.230](https://github.com/serde-rs/serde) | MIT OR Apache-2.0 |
+| [serde_json 1.0.157](https://github.com/serde-rs/json) | MIT OR Apache-2.0 |
 | [serde_spanned 1.1.2](https://github.com/toml-rs/toml) | MIT OR Apache-2.0 |
 | [serde_with 3.24.0](https://github.com/jonasbb/serde_with/) | MIT OR Apache-2.0 |
 | [serde-untagged 0.1.9](https://github.com/dtolnay/serde-untagged) | MIT OR Apache-2.0 |
@@ -193,7 +193,7 @@ Where a package offers a choice of licenses, it is used under the one reproduced
 | [tray-icon 0.25.1](https://github.com/tauri-apps/tray-icon) | MIT OR Apache-2.0 |
 | [typeid 1.0.3](https://github.com/dtolnay/typeid) | MIT OR Apache-2.0 |
 | [unicode-ident 1.0.26](https://github.com/dtolnay/unicode-ident) | (MIT OR Apache-2.0) AND Unicode-3.0 |
-| [url 2.5.8](https://github.com/servo/rust-url) | MIT OR Apache-2.0 |
+| [url 2.5.9](https://github.com/servo/rust-url) | MIT OR Apache-2.0 |
 | [urlpattern 0.6.0](https://github.com/denoland/rust-urlpattern) | MIT |
 | [utf8_iter 1.0.4](https://github.com/hsivonen/utf8_iter) | Apache-2.0 OR MIT |
 | [uuid 1.28.0](https://github.com/uuid-rs/uuid) | Apache-2.0 OR MIT |
@@ -222,7 +222,7 @@ These are used unmodified. Their source is available under the Mozilla Public Li
 
 ## License texts
 
-### adler2 2.0.1, anyhow 1.0.104, camino 1.2.6, cargo_metadata 0.19.2, cargo-platform 0.1.9, ctor 1.0.13, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.10, itoa 1.0.18, once_cell 1.21.4, pin-project-lite 0.2.17, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, rustc-hash 2.1.3, semver 1.0.28, serde 1.0.229, serde_core 1.0.229, serde_json 1.0.152, serde-untagged 0.1.9, servo_arc 0.4.3, siphasher 1.0.4, thiserror 2.0.21, tinyvec 1.13.3, typeid 1.0.3, unicode-ident 1.0.26, winnow 1.0.4, zmij 1.0.23
+### adler2 2.0.1, anyhow 1.0.104, camino 1.2.6, cargo_metadata 0.19.2, cargo-platform 0.1.9, ctor 1.0.13, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.10, itoa 1.0.18, once_cell 1.21.4, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, rustc-hash 2.1.3, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_json 1.0.157, serde-untagged 0.1.9, servo_arc 0.4.3, siphasher 1.0.4, thiserror 2.0.21, tinyvec 1.13.3, typeid 1.0.3, unicode-ident 1.0.26, winnow 1.0.4, zmij 1.0.23
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -948,7 +948,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### idna 1.1.0, percent-encoding 2.3.2, url 2.5.8
+### idna 1.1.0, percent-encoding 2.3.2, url 2.5.9
 
 ```text
 Copyright (c) 2013-2025 The rust-url developers
@@ -2041,7 +2041,7 @@ limitations under the License.
 ~~~~
 ```
 
-### cookie 0.18.2
+### cookie 0.18.4
 
 ```text
 Copyright (c) 2017 Sergio Benitez
@@ -2598,7 +2598,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### form_urlencoded 1.2.2
+### form_urlencoded 1.2.3
 
 ```text
 Copyright (c) 2013-2016 The rust-url developers
