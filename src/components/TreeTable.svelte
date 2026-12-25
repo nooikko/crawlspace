@@ -1,11 +1,12 @@
 <script lang="ts">
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
-  import { tick, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { app, attempt } from "../lib/state.svelte";
   import { api, type NodeInfo } from "../lib/api";
-  import { bytes, count, percent, age, shortPath } from "../lib/format";
+  import { bytes, count, percent, plural, age, shortPath } from "../lib/format";
   import { kindColor } from "../lib/kinds";
   import { trashNode, focusNode, reveal } from "../lib/actions";
+  import LoadState from "./LoadState.svelte";
 
   type Row =
     | { type: "node"; node: NodeInfo; depth: number; parentSize: number; open: boolean }
@@ -23,11 +24,24 @@
 
   let loading: Promise<unknown> = Promise.resolve();
   let reloads = 0;
+  let failed = $state(false);
 
   $effect(() => {
     app.version;
-    loading = untrack(() => attempt(reload));
+    untrack(load);
   });
+
+  function load() {
+    failed = false;
+    loading = attempt(async () => {
+      try {
+        await reload();
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
+    });
+  }
 
   // Fetch everything that's open first, then swap, so the table never blanks
   // or jumps.
@@ -52,7 +66,7 @@
 
   async function toggle(n: NodeInfo) {
     if (!n.hasChildren) return;
-    if (expanded.has(n.id)) expanded.delete(n.id);
+    if (expanded.has(n.id)) collapse(n);
     else {
       await attempt(async () => {
         if (!cache.has(n.id)) cache.set(n.id, await fetchPage(n.id));
@@ -61,8 +75,15 @@
     }
   }
 
+  /** A selection inside moves up to the folder, so the arrow keys carry on from there. */
+  function collapse(n: NodeInfo) {
+    expanded.delete(n.id);
+    if (app.selected && app.selected.id > n.id && app.selected.id < n.end) select(n);
+  }
+
   async function showMore(id: number) {
     await attempt(async () => cache.set(id, await fetchPage(id, (cache.get(id)?.items.length ?? 0) + PAGE)));
+    scroller?.focus({ preventScroll: true });
   }
 
   const rows = $derived.by(() => {
@@ -109,6 +130,11 @@
     untrack(() => attempt(() => showNode(req.id)));
   });
 
+  // Opening this view starts with a fresh tree, so go back to the selection.
+  onMount(() => {
+    if (app.selected?.id) app.revealRequest ??= { id: app.selected.id };
+  });
+
   let shows = 0;
   async function showNode(id: number) {
     const my = ++shows;
@@ -128,7 +154,14 @@
     if (i >= 0 && scroller) scroller.scrollTop = Math.max(0, i * ROW - scroller.clientHeight / 3);
   }
 
+  // Rows come and go while scrolling, and one that had the focus would take it
+  // along. So the table keeps it.
+  function onFocus(e: FocusEvent) {
+    if (!(e.target as Element).closest(".link")) scroller.focus({ preventScroll: true });
+  }
+
   async function onKey(e: KeyboardEvent) {
+    if (e.target !== scroller) return;
     const i = selIndex;
     const row = rows[i];
     const node = row?.type === "node" ? row.node : null;
@@ -153,11 +186,11 @@
       case "ArrowRight":
         e.preventDefault();
         if (node?.hasChildren && !(row.type === "node" && row.open)) await toggle(node);
-        else pick(i + 1);
+        else if (node?.hasChildren) pick(i + 1);
         break;
       case "ArrowLeft":
         e.preventDefault();
-        if (node && row.type === "node" && row.open) expanded.delete(node.id);
+        if (node && row.type === "node" && row.open) collapse(node);
         else if (node && node.parent !== 0xffffffff) {
           const j = rows.findIndex((r) => r.type === "node" && r.node.id === node.parent);
           pick(j);
@@ -189,6 +222,8 @@
     tabindex="0"
     role="treegrid"
     aria-label="Folder tree"
+    aria-activedescendant={selIndex >= first && selIndex < last ? `row-${app.selected?.id}` : undefined}
+    onfocusin={onFocus}
     onkeydown={onKey}
   >
     <div class="head row" role="row">
@@ -199,6 +234,7 @@
       <span role="columnheader" class="num">Modified</span>
     </div>
     <div class="spacer" style:height="{rows.length * ROW}px">
+      {#if !root}<LoadState {failed} retry={load} />{/if}
       {#each rows.slice(first, last) as r, k (r.type === "node" ? r.node.id : `more-${r.parentId}`)}
         {@const top = (first + k) * ROW}
         {#if r.type === "node"}
@@ -209,7 +245,9 @@
             class:sel={app.selected?.id === n.id}
             class:hidden={n.inHidden}
             style:transform="translateY({top}px)"
+            id="row-{n.id}"
             role="row"
+            aria-level={r.depth + 1}
             tabindex="-1"
             aria-selected={app.selected?.id === n.id}
             aria-expanded={n.hasChildren ? r.open : undefined}
@@ -217,7 +255,7 @@
             ondblclick={() => (n.isDir ? toggle(n) : reveal(n.id))}
             oncontextmenu={(e) => menu(e, n)}
           >
-            <span class="name" style:padding-left="{8 + r.depth * 16}px">
+            <span class="name" role="gridcell" style:padding-left="{8 + r.depth * 16}px">
               <button
                 class="chev"
                 class:open={r.open}
@@ -228,6 +266,7 @@
                   e.stopPropagation();
                   toggle(n);
                 }}
+                ondblclick={(e) => e.stopPropagation()}
               ></button>
               <span
                 class="sw"
@@ -241,18 +280,18 @@
               {#if n.cloud}<span class="tag">iCloud</span>{/if}
               {#if n.hardlink}<span class="tag">Hard link</span>{/if}
             </span>
-            <span class="share">
+            <span class="share" role="gridcell">
               <span class="bar"><span class:hatch={n.inHidden} style:width={percent(n.size, r.parentSize).replace("<", "")}></span></span>
               <span class="pct num">{percent(n.size, r.parentSize)}</span>
             </span>
-            <span class="num">{bytes(n.size)}</span>
-            <span class="num dim">{n.isDir ? count(n.files) : ""}</span>
-            <span class="num dim">{age(n.mtime)}</span>
+            <span class="num" role="gridcell">{bytes(n.size)}</span>
+            <span class="num dim" role="gridcell">{n.isDir ? count(n.files) : ""}</span>
+            <span class="num dim" role="gridcell">{age(n.mtime)}</span>
           </div>
         {:else}
           <div class="row more" style:transform="translateY({top}px)" role="row">
             <span class="name" style:padding-left="{8 + r.depth * 16 + 34}px">
-              <span class="note">{count(r.count)} smaller items, {bytes(r.bytes)} together</span>
+              <span class="note">{plural(r.count, "smaller item")}, {bytes(r.bytes)}{r.count === 1 ? "" : " together"}</span>
               <button class="link" onclick={() => showMore(r.parentId)}>Show {count(Math.min(r.count, PAGE))} more</button>
             </span>
           </div>

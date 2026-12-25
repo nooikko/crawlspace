@@ -1,19 +1,26 @@
 <script lang="ts">
   import { app, attempt, revealInTree } from "../lib/state.svelte";
   import { api, type AppFootprint } from "../lib/api";
-  import { bytes, count } from "../lib/format";
+  import { bytes, plural } from "../lib/format";
   import { reveal, trashNode, startScan } from "../lib/actions";
+  import LoadState from "./LoadState.svelte";
   import ViewHeader from "./ViewHeader.svelte";
 
   let apps = $state<AppFootprint[] | null | undefined>(undefined);
+  let failed = $state(false);
+  let tries = $state(0);
   let open = $state<string | null>(null);
   let query = $state("");
 
   $effect(() => {
     app.version;
+    tries;
     let stale = false;
+    failed = false;
     attempt(api.apps).then((a) => {
-      if (!stale && a !== undefined) apps = a;
+      if (stale) return;
+      if (a !== undefined) apps = a;
+      else failed = true;
     });
     return () => (stale = true);
   });
@@ -48,7 +55,10 @@
 </script>
 
 <div class="view">
-  {#if apps === null}
+  {#if failed}
+    <ViewHeader title="App data" />
+    <LoadState {failed} retry={() => tries++} />
+  {:else if apps === null}
     <ViewHeader title="App data">
       App data lives in your Library folder, which this scan doesn't include.
     </ViewHeader>
@@ -58,7 +68,7 @@
   {:else if apps}
     <ViewHeader title="App data" figure={bytes(dataTotal)}>
       What each app keeps in ~/Library: support files, sandbox containers, caches, logs and settings, matched to the
-      app that owns them. {count(apps.length)} apps found.
+      app that owns them. {plural(apps.length, "app")} found.
     </ViewHeader>
     <div class="tools">
       <input type="search" placeholder="Filter apps" bind:value={query} aria-label="Filter apps" />

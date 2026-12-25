@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { devicePixelRatio } from "svelte/reactivity/window";
   import { app, attempt, revealInTree } from "../lib/state.svelte";
   import { api, type NodeInfo } from "../lib/api";
   import { bytes, percent, shortPath } from "../lib/format";
   import { focusNode } from "../lib/actions";
+  import LoadState from "./LoadState.svelte";
 
   let host: HTMLDivElement;
   let base: HTMLCanvasElement;
@@ -14,6 +16,9 @@
   const isDark = () => (forced() ? forced() === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
   let dark = $state(isDark());
   let busy = $state(false);
+  let failed = $state(false);
+  let drawn = $state(false);
+  let tries = $state(0);
 
   // Leaf table from the last render, in device pixels.
   let geom: Float32Array | null = null;
@@ -48,6 +53,8 @@
     const h = cssH;
     const d = dark;
     app.version;
+    tries;
+    devicePixelRatio.current; // changes when the window moves to another display
     if (id === undefined || w < 4 || h < 4) return;
     clearTimeout(timer);
     timer = setTimeout(() => render(id, w, h, d, hl.kind, hl.ext), geom ? 60 : 0);
@@ -55,14 +62,17 @@
 
   async function render(id: number, w: number, h: number, d: boolean, kind: number | null, ext: string | null) {
     const my = ++token;
-    dpr = window.devicePixelRatio || 1;
-    const W = Math.round(w * dpr);
-    const H = Math.round(h * dpr);
+    const scale = window.devicePixelRatio || 1;
+    const W = Math.round(w * scale);
+    const H = Math.round(h * scale);
     busy = true;
-    const buf = await attempt(() => api.treemap({ id, width: W, height: H, scale: dpr, dark: d, kind, ext }));
+    const buf = await attempt(() => api.treemap({ id, width: W, height: H, scale, dark: d, kind, ext }));
     if (my !== token) return;
     busy = false;
+    failed = !buf;
     if (!buf || !base) return;
+    drawn = true;
+    dpr = scale;
     const dv = new DataView(buf);
     const bw = dv.getUint32(0, true);
     const bh = dv.getUint32(4, true);
@@ -79,10 +89,12 @@
     clearHover();
   }
 
-  function leafAt(cx: number, cy: number): number {
+  function leafAt(e: MouseEvent): number {
     if (!geom) return -1;
-    const x = cx * dpr;
-    const y = cy * dpr;
+    // By the bitmap's own size: during a resize the last one is stretched to fit.
+    const r = overlay.getBoundingClientRect();
+    const x = ((e.clientX - r.left) * base.width) / r.width;
+    const y = ((e.clientY - r.top) * base.height) / r.height;
     for (let i = 0; i < leafCount; i++) {
       const o = i * 6;
       const lx = geom[o], ly = geom[o + 1];
@@ -145,8 +157,7 @@
 
   let hoverSeq = 0;
   async function onMove(e: MouseEvent) {
-    const r = overlay.getBoundingClientRect();
-    const i = leafAt(e.clientX - r.left, e.clientY - r.top);
+    const i = leafAt(e);
     const tx = e.clientX - host.getBoundingClientRect().left;
     const ty = e.clientY - host.getBoundingClientRect().top;
     if (i === hoverIdx) {
@@ -185,30 +196,36 @@
     drawOverlay();
   }
 
-  async function onClick() {
-    if (hoverIdx < 0 || !meta) return;
-    const id = meta[hoverIdx * 6 + 4];
-    revealInTree(id);
+  // Not from the hover: after zooming in there is none until the mouse moves.
+  function idAt(e: MouseEvent): number | null {
+    const i = leafAt(e);
+    return i < 0 || !meta ? null : meta[i * 6 + 4];
   }
 
-  async function onDbl() {
-    if (hoverIdx < 0 || !meta) return;
-    const id = meta[hoverIdx * 6 + 4];
-    await focusNode(id);
+  function onClick(e: MouseEvent) {
+    const id = idAt(e);
+    if (id !== null) revealInTree(id);
+  }
+
+  async function onDbl(e: MouseEvent) {
+    const id = idAt(e);
+    if (id !== null) await focusNode(id);
   }
 
   async function onContext(e: MouseEvent) {
     e.preventDefault();
-    if (hoverIdx < 0 || !meta) return;
-    const id = meta[hoverIdx * 6 + 4];
+    const id = idAt(e);
+    if (id === null) return;
     const node = await attempt(() => api.nodeInfo(id));
     if (!node) return;
     app.selected = node;
     app.menu = { x: e.clientX, y: e.clientY, node };
   }
 
-  const tipLeft = $derived(tip ? (tip.x > cssW - 300 ? tip.x - 290 : tip.x + 16) : 0);
-  const tipTop = $derived(tip ? (tip.y > cssH - 90 ? tip.y - 78 : tip.y + 18) : 0);
+  let tipW = $state(0);
+  let tipH = $state(0);
+  const tipLeft = $derived(tip ? (tip.x + 16 + tipW > cssW ? Math.max(0, tip.x - 10 - tipW) : tip.x + 16) : 0);
+  const tipTop = $derived(tip ? (tip.y + 18 + tipH > cssH ? Math.max(0, tip.y - 10 - tipH) : tip.y + 18) : 0);
 </script>
 
 <section class="tm">
@@ -240,9 +257,12 @@
   >
     <canvas bind:this={base}></canvas>
     <canvas bind:this={overlay}></canvas>
-    {#if app.focus?.size === 0}<p class="blank">Nothing in this folder takes up space.</p>{/if}
+    {#if failed || !drawn}
+      <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+      <div class="over" onclick={(e) => e.stopPropagation()}><LoadState {failed} retry={() => tries++} /></div>
+    {:else if app.focus?.size === 0}<p class="blank">Nothing in this folder takes up space.</p>{/if}
     {#if tip}
-      <div class="tip" style:left="{tipLeft}px" style:top="{tipTop}px">
+      <div class="tip" bind:offsetWidth={tipW} bind:offsetHeight={tipH} style:left="{tipLeft}px" style:top="{tipTop}px">
         <div class="tname">{tip.name}</div>
         <div class="tmeta">
           <b>{bytes(tip.size)}</b>
@@ -316,6 +336,13 @@
     inset: 0;
     width: 100%;
     height: 100%;
+  }
+  .over {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: var(--ground);
   }
   .blank {
     position: absolute;

@@ -16,27 +16,38 @@
     if (node) fn(node);
   }
   $effect(() => {
-    if (m && el) el.querySelector("button")?.focus();
+    if (!m || !el) return;
+    const opener = document.activeElement;
+    el.querySelector("button")?.focus();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
   });
   function onKey(e: KeyboardEvent) {
-    if (e.key === "Escape") close();
+    if (e.key === "Escape") {
+      e.preventDefault(); // or it also leaves full screen
+      close();
+    }
+    if (e.key === "Tab") e.preventDefault();
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      const items = [...(el?.querySelectorAll("button") ?? [])];
+      const items = [...(el?.querySelectorAll<HTMLButtonElement>("button:enabled") ?? [])];
       const i = items.indexOf(document.activeElement as HTMLButtonElement);
-      items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+      items.at(e.key === "ArrowDown" ? (i + 1) % items.length : Math.max(i, 0) - 1)?.focus();
     }
   }
-  const left = $derived(m ? Math.min(m.x, window.innerWidth - 220) : 0);
-  const top = $derived(m ? Math.min(m.y, window.innerHeight - 200) : 0);
+  let width = $state(0);
+  let height = $state(0);
+  const left = $derived(m ? Math.min(m.x, window.innerWidth - width - 8) : 0);
+  const top = $derived(m ? Math.min(m.y, window.innerHeight - height - 8) : 0);
 </script>
 
-<svelte:window onblur={close} />
+<svelte:window onblur={close} onresize={close} />
 
 {#if m}
   <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
   <div class="scrim" onclick={close} oncontextmenu={(e) => { e.preventDefault(); close(); }}></div>
-  <div class="menu" bind:this={el} style:left="{left}px" style:top="{top}px" role="menu" tabindex="-1" onkeydown={onKey}>
+  <div class="menu" bind:this={el} bind:offsetWidth={width} bind:offsetHeight={height} style:left="{left}px" style:top="{top}px" role="menu" tabindex="-1" onkeydown={onKey}>
     <div class="title">{m.node.name}</div>
     {#if app.view !== "explorer"}
       <button role="menuitem" onclick={() => run((n) => revealInTree(n.id))}>Show in tree</button>
