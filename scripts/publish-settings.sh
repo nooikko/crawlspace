@@ -9,16 +9,19 @@ repo=nooikko/crawlspace
   exit 1
 }
 
-gh repo edit "$repo" --enable-secret-scanning --enable-secret-scanning-push-protection
+gh repo edit "$repo" --enable-secret-scanning --enable-secret-scanning-push-protection --enable-discussions
 gh api --silent --method PUT "repos/$repo/private-vulnerability-reporting"
+gh api --silent --method PUT "repos/$repo/vulnerability-alerts"
+gh api --silent --method PUT "repos/$repo/automated-security-fixes"
 
-# Admins may bypass the review: a sole maintainer can't approve their own pull request.
+# No review is required: a sole maintainer can't approve their own pull request.
+# 15368 is GitHub Actions, so no other app can report these checks as passed.
 gh api --silent --method POST "repos/$repo/rulesets" --input - <<'JSON'
 {
   "name": "main",
   "target": "branch",
   "enforcement": "active",
-  "bypass_actors": [{ "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request" }],
+  "bypass_actors": [{ "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }],
   "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
   "rules": [
     { "type": "deletion" },
@@ -26,10 +29,11 @@ gh api --silent --method POST "repos/$repo/rulesets" --input - <<'JSON'
     {
       "type": "pull_request",
       "parameters": {
-        "required_approving_review_count": 1,
-        "require_code_owner_review": true,
-        "dismiss_stale_reviews_on_push": true,
+        "required_approving_review_count": 0,
+        "require_code_owner_review": false,
+        "dismiss_stale_reviews_on_push": false,
         "require_last_push_approval": false,
+        "require_extra_approval_for_unattributed_changes": false,
         "required_review_thread_resolution": false
       }
     },
@@ -38,10 +42,10 @@ gh api --silent --method POST "repos/$repo/rulesets" --input - <<'JSON'
       "parameters": {
         "strict_required_status_checks_policy": false,
         "required_status_checks": [
-          { "context": "frontend" },
-          { "context": "rust (Apple silicon)" },
-          { "context": "rust (Intel)" },
-          { "context": "dependencies" }
+          { "context": "frontend", "integration_id": 15368 },
+          { "context": "rust (Apple silicon)", "integration_id": 15368 },
+          { "context": "rust (Intel)", "integration_id": 15368 },
+          { "context": "dependencies", "integration_id": 15368 }
         ]
       }
     }
