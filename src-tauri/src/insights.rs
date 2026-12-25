@@ -199,7 +199,7 @@ pub fn insights(tree: &Tree) -> InsightReport {
             path: String::new(),
         });
     }
-    out.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+    out.sort_unstable_by_key(|a| std::cmp::Reverse(a.size));
     let groups = members.into_iter().map(|(g, ids)| (g, union_size(tree, ids))).collect();
     InsightReport { items: out, groups }
 }
@@ -366,12 +366,12 @@ pub fn app_footprints(tree: &Tree) -> Option<Vec<AppFootprint>> {
         .into_values()
         .map(|mut a| {
             a.total = a.app_size + a.data_size;
-            a.parts.sort_unstable_by(|x, y| y.size.cmp(&x.size));
+            a.parts.sort_unstable_by_key(|x| std::cmp::Reverse(x.size));
             a
         })
         .filter(|a| a.total > 0)
         .collect();
-    v.sort_unstable_by(|a, b| b.total.cmp(&a.total));
+    v.sort_unstable_by_key(|a| std::cmp::Reverse(a.total));
     v.truncate(400);
     Some(v)
 }

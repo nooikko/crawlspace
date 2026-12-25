@@ -200,7 +200,7 @@ impl ScanCtx {
         while let Some(pid) = frontier.pop() {
             let Some(list) = kids.get(&pid) else { continue };
             let mut list: Vec<LiveItem> = list.iter().map(|&i| item(&nodes[i])).collect();
-            list.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes));
+            list.sort_unstable_by_key(|a| std::cmp::Reverse(a.bytes));
             let keep = match list.first().map(|x| x.depth) {
                 Some(1) => 60,
                 Some(2) => 20,
@@ -494,8 +494,7 @@ fn descend(
         }
     }
     let mut d = if skip {
-        let mut d = DirScan::default();
-        d.node_count = 1;
+        let mut d = DirScan { node_count: 1, ..Default::default() };
         d.flags |= F_SKIPPED;
         d
     } else if depth < LIVE_DEPTH {
